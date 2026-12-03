@@ -1,3 +1,5 @@
+本仓库是原神自动化模块化新版。开发前读[方向、阶段目标与入口](开始.md)。处理新版模块、计划或验收，使用[项目技能](.agents/skills/bettergi-modular-dev/SKILL.md)。下文为原版代码协作规范。
+
 本项目使用了 WPF-UI、 CommunityToolkit.Mvvm、Microsoft.Xaml.Behaviors.Wpf 来实现 MVVM 架构。在编写代码的时候请注意：
 
 ### 主要依赖框架

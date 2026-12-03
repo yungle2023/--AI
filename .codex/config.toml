@@ -1,0 +1,3 @@
+[mcp_servers.bettergi_modular]
+command = "node"
+args = ["C:/Users/yungle/Desktop/原神自动化-模块化新版/mcp/server.mjs"]

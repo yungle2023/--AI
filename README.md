@@ -1,3 +1,5 @@
+本工作区的开发方向、验证命令与项目工具见[模块化新版入口](开始.md)。以下保留 BetterGI 原版说明。
+
 <div align="center">
   <h1 align="center">
     <a href="https://www.bettergi.com/"><img src="https://img.alicdn.com/imgextra/i4/2042484851/O1CN016PuRSW1lhoOl4tcHS_!!2042484851.png" width="190"></a>

@@ -1,0 +1,4 @@
+interface:
+  display_name: "BetterGI 模块化开发"
+  short_description: "为原神自动化模块化新版核对独立任务、玩家看板与人工智能共用计划的开发和验收"
+  default_prompt: "使用 $bettergi-modular-dev 核对模块化新版当前目标、任务参数和验收步骤。"
