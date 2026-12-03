@@ -1,15 +1,7 @@
 using System;
 using System.Diagnostics;
-using System.Security.Principal;
 
 namespace BetterGenshinImpact.Service.Instance;
-
-public enum BetterGiInstanceType
-{
-    Primary,
-    ChildSession,
-    WebView
-}
 
 public sealed class InstanceContext
 {
@@ -62,41 +54,9 @@ public sealed class InstanceContext
             ProcessId = ProcessId,
             WindowsSessionId = WindowsSessionId,
             StartedAt = StartedAt,
-            InstanceName = InstanceName
+            InstanceName = instanceNameOrNull()
         };
-    }
-}
 
-public sealed class InstanceEndpoint
-{
-    public BetterGiInstanceType InstanceType { get; init; }
-
-    public int ProcessId { get; init; }
-
-    public int WindowsSessionId { get; init; }
-
-    public DateTimeOffset StartedAt { get; init; }
-
-    /// <summary>
-    /// 网页版实例的实例名，其他实例为 null。只用于识别和展示，同名互斥由实例名互斥体保证
-    /// </summary>
-    public string? InstanceName { get; init; }
-}
-
-internal static class InstancePipeNames
-{
-    private const string Prefix = "BetterGI.v2.user-";
-
-    internal static string ForCurrentUser()
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        var userSid = identity.User
-                      ?? throw new InvalidOperationException("无法取得当前 Windows 用户 SID。");
-        return ForUserSid(userSid.Value);
-    }
-
-    internal static string ForUserSid(string userSid)
-    {
-        return $"{Prefix}{userSid}.root";
+        string? instanceNameOrNull() => InstanceName;
     }
 }

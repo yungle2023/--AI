@@ -122,7 +122,7 @@ public sealed class WebViewInstanceStore
     public static string MutexName(string name)
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(name.Trim().ToLowerInvariant()));
-        return $@"Local\BetterGI.WebView.{Convert.ToHexString(bytes, 0, 8)}";
+        return $"{BetterGenshinImpact.Service.Agent.BetterGiChannel.WebViewMutexPrefix}{Convert.ToHexString(bytes, 0, 8)}";
     }
 
     /// <summary>

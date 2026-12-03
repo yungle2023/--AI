@@ -37,6 +37,22 @@ namespace BetterGenshinImpact.Core.Config;
 [Serializable]
 public partial class AllConfig : ObservableObject
 {
+    private long _configRevision = 1;
+
+    /// <summary>
+    /// 持久化配置版本号（每次内存配置变更时单调递增，随防抖原子写盘落盘，供 AI 与界面做并发 CAS 校验）。
+    /// 不使用 ObservableProperty，避免触发 ConfigChangeTracker 递归回调。
+    /// </summary>
+    public long ConfigRevision
+    {
+        get => System.Threading.Interlocked.Read(ref _configRevision);
+        set => System.Threading.Interlocked.Exchange(ref _configRevision, value < 1 ? 1 : value);
+    }
+
+    internal long IncrementRevision()
+    {
+        return System.Threading.Interlocked.Increment(ref _configRevision);
+    }
     /// <summary>
     ///     窗口捕获的方式
     /// </summary>

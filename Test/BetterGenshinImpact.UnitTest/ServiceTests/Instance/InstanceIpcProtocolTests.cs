@@ -83,7 +83,7 @@ public class InstanceIpcProtocolTests
 
         var pipeName = InstancePipeNames.ForUserSid(userSid);
 
-        Assert.Equal($"BetterGI.v2.user-{userSid}.root", pipeName);
+        Assert.Equal($"BetterGI.Modular.v2.user-{userSid}.root", pipeName);
     }
 
     [Fact]

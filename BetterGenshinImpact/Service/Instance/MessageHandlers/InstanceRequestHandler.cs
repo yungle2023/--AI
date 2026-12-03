@@ -21,6 +21,7 @@ internal sealed class InstanceRequestHandler
     private readonly InstanceContext _context;
     private readonly InstanceMessageState _state;
     private readonly RelativeMouseMessageHandler _relativeMouseMessageHandler;
+    private readonly BetterGenshinImpact.Service.Agent.AgentRequestHandler _agentRequestHandler;
     private readonly Action<string[]> _enqueueActivation;
     private readonly Action<WebViewMessage> _dispatchWebViewMessage;
     private readonly ILogger _logger;
@@ -30,6 +31,7 @@ internal sealed class InstanceRequestHandler
         InstanceContext context,
         InstanceMessageState state,
         RelativeMouseMessageHandler relativeMouseMessageHandler,
+        BetterGenshinImpact.Service.Agent.AgentRequestHandler agentRequestHandler,
         Action<string[]> enqueueActivation,
         Action<WebViewMessage> dispatchWebViewMessage,
         ILogger logger)
@@ -37,6 +39,7 @@ internal sealed class InstanceRequestHandler
         _context = context;
         _state = state;
         _relativeMouseMessageHandler = relativeMouseMessageHandler;
+        _agentRequestHandler = agentRequestHandler;
         _enqueueActivation = enqueueActivation;
         _dispatchWebViewMessage = dispatchWebViewMessage;
         _logger = logger;
@@ -52,6 +55,11 @@ internal sealed class InstanceRequestHandler
     {
         try
         {
+            if (request.Operation.StartsWith("agent.", StringComparison.Ordinal))
+            {
+                return _agentRequestHandler.Handle(connection.ClientSessionId, request);
+            }
+
             return request.Operation switch
             {
                 InstanceOperations.Ping => InstanceIpcEnvelope.Response(

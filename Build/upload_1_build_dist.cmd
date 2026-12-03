@@ -20,7 +20,8 @@ echo [build app using vs2022]
 cd /d %~dp0
 rd /s /q ..\BetterGenshinImpact\bin\x64\Release\net8.0-windows10.0.22621.0\publish\win-x64\
 cd ..\
-dotnet publish -c Release -p:PublishProfile=FolderProfile
+dotnet publish BetterGenshinImpact\BetterGenshinImpact.csproj -c Release -p:PublishProfile=FolderProfile
+dotnet publish BetterGI.McpBridge\BetterGI.McpBridge.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o BetterGenshinImpact\bin\x64\Release\net8.0-windows10.0.22621.0\publish\win-x64\Automation
 
 echo [pack app using 7z]
 cd /d %~dp0
@@ -30,10 +31,10 @@ cd /d %~dp0
 del /f /q %tmpfolder%\*.lib
 del /f /q %tmpfolder%\*ffmpeg*.dll
 
-:: Ìí¼ÓÒ»Ğ©ÅäÖÃÎÄ¼ş¿ªÊ¼£¨´óÎÄ¼ş²»ÊÊºÏ·ÅÔÚGithub£©
+:: æ·»åŠ ä¸€äº›é…ç½®æ–‡ä»¶å¼€å§‹ï¼ˆå¤§æ–‡ä»¶ä¸é€‚åˆæ”¾åœ¨Githubï¼‰
 if exist "E:\HuiTask\BetterGIBuild\BetterGI" (
     xcopy "E:\HuiTask\BetterGIBuild\BetterGI\*" "%tmpfolder%" /E /C /I /Y
 )
-:: Ìí¼ÓÒ»Ğ©ÅäÖÃÎÄ¼ş½áÊø
+:: æ·»åŠ ä¸€äº›é…ç½®æ–‡ä»¶ç»“æŸ
 
 @pause

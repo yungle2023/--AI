@@ -61,10 +61,15 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
             _relativeMouseMessageHandler.SetGameMouseModeEnabled(
                 configService.Get().ChildSessionConfig.GameMouseModeEnabled);
         }
+        var agentRequestHandler = new BetterGenshinImpact.Service.Agent.AgentRequestHandler(
+            Context,
+            isApplicationReady: () => Volatile.Read(ref _applicationReady),
+            getConfigRevision: () => configService.Get().ConfigRevision);
         _requestHandler = new InstanceRequestHandler(
             Context,
             _messageState,
             _relativeMouseMessageHandler,
+            agentRequestHandler,
             EnqueueActivation,
             DispatchWebViewMessage,
             logger);

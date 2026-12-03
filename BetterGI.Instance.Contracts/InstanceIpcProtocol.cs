@@ -41,7 +41,7 @@ public sealed class InstanceIpcEnvelope
 
     public JObject? Data { get; init; }
 
-    internal static InstanceIpcEnvelope Request(
+    public static InstanceIpcEnvelope Request(
         string operation,
         object? data = null)
     {
@@ -52,7 +52,7 @@ public sealed class InstanceIpcEnvelope
         };
     }
 
-    internal static InstanceIpcEnvelope Response(
+    public static InstanceIpcEnvelope Response(
         InstanceIpcEnvelope request,
         object? data = null)
     {
@@ -65,7 +65,7 @@ public sealed class InstanceIpcEnvelope
         };
     }
 
-    internal static InstanceIpcEnvelope Failure(
+    public static InstanceIpcEnvelope Failure(
         InstanceIpcEnvelope request,
         string errorCode,
         string errorMessage)
@@ -81,44 +81,44 @@ public sealed class InstanceIpcEnvelope
     }
 }
 
-internal enum InstanceIpcPayloadType : byte
+public enum InstanceIpcPayloadType : byte
 {
     Utf8Json = 1,
     RelativeMouseBatch = 2,
     RelativeMouseResult = 3
 }
 
-internal readonly record struct InstanceIpcFrame(
+public readonly record struct InstanceIpcFrame(
     InstanceIpcPayloadType PayloadType,
     byte[] Payload);
 
-internal readonly record struct RelativeMouseSample(
+public readonly record struct RelativeMouseSample(
     int DeltaX,
     int DeltaY,
     DateTime Timestamp);
 
-internal readonly record struct RelativeMouseResult(
+public readonly record struct RelativeMouseResult(
     ulong LastSequence,
     bool Handled);
 
-internal static class InstanceIpcProtocol
+public static class InstanceIpcProtocol
 {
-    internal const int Version = 2;
-    internal const int MaxPayloadLength = 1024 * 1024;
+    public const int Version = 2;
+    public const int MaxPayloadLength = 1024 * 1024;
     private const int FrameHeaderLength = sizeof(uint) + sizeof(byte);
     private const int RelativeMouseBatchHeaderLength = sizeof(ushort) + sizeof(ulong) + sizeof(long);
     private const int RelativeMouseSampleLength = sizeof(int) * 3;
     private const int RelativeMouseResultLength = sizeof(ulong) + sizeof(byte);
 
-    private static JsonSerializerSettings SerializerSettings { get; } = new()
+    public static JsonSerializerSettings SerializerSettings { get; } = new()
     {
         ContractResolver = new CamelCasePropertyNamesContractResolver(),
         NullValueHandling = NullValueHandling.Ignore
     };
 
-    internal static JsonSerializer Serializer { get; } = JsonSerializer.Create(SerializerSettings);
+    public static JsonSerializer Serializer { get; } = JsonSerializer.Create(SerializerSettings);
 
-    internal static async ValueTask WriteJsonAsync(
+    public static async ValueTask WriteJsonAsync(
         Stream stream,
         InstanceIpcEnvelope envelope,
         CancellationToken cancellationToken)
@@ -131,7 +131,7 @@ internal static class InstanceIpcProtocol
             cancellationToken).ConfigureAwait(false);
     }
 
-    internal static InstanceIpcEnvelope ReadJson(InstanceIpcFrame frame)
+    public static InstanceIpcEnvelope ReadJson(InstanceIpcFrame frame)
     {
         if (frame.PayloadType != InstanceIpcPayloadType.Utf8Json)
         {
@@ -144,7 +144,7 @@ internal static class InstanceIpcProtocol
                ?? throw new InvalidDataException("命名管道 JSON 消息为空。");
     }
 
-    internal static async ValueTask WriteRelativeMouseBatchAsync(
+    public static async ValueTask WriteRelativeMouseBatchAsync(
         Stream stream,
         ulong firstSequence,
         IReadOnlyList<RelativeMouseSample> samples,
@@ -189,7 +189,7 @@ internal static class InstanceIpcProtocol
         return payload;
     }
 
-    internal static (ulong FirstSequence, RelativeMouseSample[] Samples) ReadRelativeMouseBatch(
+    public static (ulong FirstSequence, RelativeMouseSample[] Samples) ReadRelativeMouseBatch(
         InstanceIpcFrame frame)
     {
         if (frame.PayloadType != InstanceIpcPayloadType.RelativeMouseBatch)
@@ -246,7 +246,7 @@ internal static class InstanceIpcProtocol
         return (firstSequence, samples);
     }
 
-    internal static async ValueTask WriteRelativeMouseResultAsync(
+    public static async ValueTask WriteRelativeMouseResultAsync(
         Stream stream,
         RelativeMouseResult result,
         CancellationToken cancellationToken)
@@ -262,7 +262,7 @@ internal static class InstanceIpcProtocol
             cancellationToken).ConfigureAwait(false);
     }
 
-    internal static RelativeMouseResult ReadRelativeMouseResult(InstanceIpcFrame frame)
+    public static RelativeMouseResult ReadRelativeMouseResult(InstanceIpcFrame frame)
     {
         if (frame.PayloadType != InstanceIpcPayloadType.RelativeMouseResult)
         {
@@ -280,7 +280,7 @@ internal static class InstanceIpcProtocol
             span[sizeof(ulong)] == 1);
     }
 
-    internal static async ValueTask<InstanceIpcFrame?> ReadFrameAsync(
+    public static async ValueTask<InstanceIpcFrame?> ReadFrameAsync(
         Stream stream,
         CancellationToken cancellationToken)
     {

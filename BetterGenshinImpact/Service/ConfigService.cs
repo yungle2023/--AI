@@ -141,6 +141,7 @@ public class ConfigService : IConfigService
         }
 
         // 让本次快照成为最新版本：即使有未通知的改动（如直接修改 List），也不会被更早生成的后台快照覆盖
+        Config.IncrementRevision();
         Interlocked.Increment(ref _changeSeq);
         SaveNow(showDialogOnError: true);
     }
@@ -163,6 +164,7 @@ public class ConfigService : IConfigService
     /// </summary>
     public void RequestSave()
     {
+        Config?.IncrementRevision();
         Interlocked.Increment(ref _changeSeq);
         ScheduleSave();
     }

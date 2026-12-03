@@ -48,6 +48,15 @@ public class UpdateService : IUpdateService
     /// <param name="option"></param>
     public async Task CheckUpdateAsync(UpdateOption option)
     {
+        // 模块化新版属于独立渠道，必须隔离上游官方源在线更新，避免覆盖回官方原版。
+        if (option.Trigger == UpdateTrigger.Manual)
+        {
+            await ThemedMessageBox.InformationAsync(
+                "当前运行的是 BetterGI 模块化新版独立渠道，已禁用官方在线更新以避免覆盖本地模块化版本。请通过模块化新版安装包升级。");
+        }
+
+        return;
+#pragma warning disable CS0162
         try
         {
 #if DEBUG && false
