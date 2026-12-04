@@ -21,11 +21,78 @@ public static class AgentOperations
         Hello,
         Capabilities,
         GetSetting,
-        SetSetting
+        SetSetting,
+        SubmitRun,
+        GetRun,
+        StopRun
     ];
 }
 
 public sealed record AgentSettingValue(string Key, bool Value, long CurrentRevision, bool? Saved = null);
+
+/// <summary>
+/// AI 提交的独立运行记录生命周期状态。
+/// </summary>
+public static class AgentRunStates
+{
+    public const string Starting = "starting";
+    public const string Running = "running";
+    public const string Stopping = "stopping";
+    public const string Succeeded = "succeeded";
+    public const string Cancelled = "cancelled";
+    public const string Failed = "failed";
+
+    public static bool IsTerminal(string? state) =>
+        state is Succeeded or Cancelled or Failed;
+}
+
+/// <summary>
+/// 单次任务运行的实时或持久化快照（<c>submit_run</c> / <c>get_run</c> / <c>stop_run</c> 共用）。
+/// </summary>
+public sealed class AgentRunSnapshot
+{
+    public string RunId { get; init; } = string.Empty;
+
+    public string? ClientRequestId { get; init; }
+
+    public string TaskId { get; init; } = string.Empty;
+
+    public string TaskName { get; init; } = string.Empty;
+
+    public string State { get; init; } = AgentRunStates.Starting;
+
+    public long ConfigRevision { get; init; }
+
+    public int HostProcessId { get; init; }
+
+    public DateTimeOffset CreatedAt { get; init; }
+
+    public DateTimeOffset? StartedAt { get; init; }
+
+    public DateTimeOffset? EndedAt { get; init; }
+
+    public bool? Deduplicated { get; init; }
+
+    public string? ErrorCode { get; init; }
+
+    public string? Message { get; init; }
+}
+
+/// <summary>
+/// 随包 MCP 桥接向外部 AI 客户端统一返回的运行控制报告。
+/// </summary>
+public sealed class AgentRunOperationReport
+{
+    public bool Success { get; init; }
+
+    public AgentRunSnapshot? Run { get; init; }
+
+    public long? CurrentRevision { get; init; }
+
+    public string? ErrorCode { get; init; }
+
+    public string? ErrorMessage { get; init; }
+}
 
 /// <summary>
 /// 随包桥接观测到的本机软件状态。
@@ -90,6 +157,8 @@ public sealed class AgentSoloTaskDescriptor
     public string? ConfigSection { get; init; }
 
     public bool HasParameterlessConstructor { get; init; }
+
+    public bool Runnable { get; init; }
 }
 
 /// <summary>
@@ -118,6 +187,8 @@ public sealed class AgentCapabilitiesResponse
     public long ConfigRevision { get; init; }
 
     public string[] Operations { get; init; } = [];
+
+    public string[] RunnableTasks { get; init; } = [];
 
     public AgentSoloTaskDescriptor[] SoloTasks { get; init; } = [];
 

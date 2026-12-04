@@ -21,3 +21,10 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 - `get_setting` 可读取 `autoPickConfig.enabled`（自动拾取）和 `autoSkipConfig.enabled`（自动剧情）。它返回当前值和 `currentRevision`。
 - 当用户要求修改时，向 `set_setting` 传入该键、JSON 布尔值 `value`，并将 `get_setting` 返回的 `currentRevision` 作为 `expectedRevision`。收到 `saved=true` 时，可以确认设置已保存。
 - 收到 `revision_conflict`、`save_failed` 或通信超时时，重新读取实际值后再决定如何处理。
+
+## 投递、查询和停止独立任务
+
+1. **查看可运行任务**：先通过 `list_capabilities` 查看 `runnableTasks`（或 `soloTasks` 中 `runnable: true` 的条目），并确认 `get_instance` 返回 `ready: true` 且 `busy: false`。
+2. **异步启动任务（`submit_run`）**：传入 `taskId`，建议同时传入最近读取到的 `configRevision` 作为 `expectedRevision`，以及唯一 `clientRequestId`（便于超时重试防重复启动）。成功后立即收到 `run.runId` 与 `state: "running"`。
+3. **跟踪状态与结果（`get_run`）**：任务在 BetterGI 本地独立执行，关闭当前对话不会中断它。需要查看进度或最终结果时调用 `get_run(runId)`，终态为 `succeeded`、`cancelled` 或 `failed`（失败时检查 `run.errorCode` 与 `run.message`，如 `game_not_running`、`invalid_task_config`）。
+4. **停止任务（`stop_run`）**：当用户要求停止某次运行时调用 `stop_run(runId)`，确认状态进入 `stopping` / `cancelled`。

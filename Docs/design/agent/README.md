@@ -42,12 +42,10 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 3. 修改或移除既有字段语义、改变既有操作契约时，才递增 `apiVersion`。
 
 ### 已实现操作
-- `agent.hello`：返回渠道标识、安装目录、用户目录、产品版本、PID、Session、管道名、启动时间、`apiVersion`、`ready`、`busy`、`configRevision` 及支持的操作列表。
-- `agent.capabilities`：动态从程序集 `ISoloTask`、`ITaskTrigger` 与 `AllConfig` 配置节生成能力清单（不手写硬编码列表）。
-- `agent.getSetting` 和 `agent.setSetting` 分别通过 MCP 工具 `get_setting` 和 `set_setting` 提供。
-
-### 后续阶段预留操作
-- `agent.submitRun` / `agent.getRun` / `agent.stopRun`
+- `agent.hello`：返回渠道标识、安装目录、用户目录、产品版本、PID、Session、管道名、启动时间、`apiVersion`、`ready`、`busy`、`configRevision` 及支持的操作列表（MCP 工具：`get_instance`）。
+- `agent.capabilities`：动态从程序集 `ISoloTask`、`ITaskTrigger` 与 `AllConfig` 配置节生成能力清单，并标注当前允许投递的白名单独立任务（`runnable=true` / `runnableTasks`，MCP 工具：`list_capabilities`）。
+- `agent.getSetting` / `agent.setSetting`：分别通过 MCP 工具 `get_setting` 和 `set_setting` 提供白名单可逆设置读写。
+- `agent.submitRun` / `agent.getRun` / `agent.stopRun`：分别通过 MCP 工具 `submit_run`、`get_run` 和 `stop_run` 提供会话解耦的任务投递、运行状态/历史查询与精确取消。
 
 ## 4. `configRevision` 语义
 
@@ -58,7 +56,15 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - `unknown_setting` 表示键不在白名单内，`invalid_value` 表示传入值不是 JSON 布尔值，`invalid_revision` 表示传入版本不是有效的正 64 位整数。 `revision_conflict` 与 `save_failed` 均返回当时有效的 `value`、`currentRevision` 和 `saved=false`。写盘失败时旧值继续生效，已分配的内存修订号保留。重启仍以最后一次成功落盘的快照为准。
 - UI 队列超时会取消尚未开始的请求并返回 `ui_timeout`。如果桥接已发出写入但连接超时，应重新读取设置确认结果。
 
-## 5. 分发包清单（`Automation/manifest.json`）
+## 5. 任务独立运行与持久化语义（`submit_run` / `get_run` / `stop_run`）
+
+- **白名单与发现**：`list_capabilities` 在 `runnableTasks` 及每个 `soloTasks[*].runnable` 字段标明当前开放投递的独立任务（如 `auto_cook`、`auto_ley_line_outcrop`、`auto_domain`、`auto_boss`、`auto_fight`、`auto_wood`、`auto_fishing`、`auto_music_game`、`auto_album`、`auto_artifact_salvage`、`auto_genius_invokation`、`auto_stygian_onslaught`、`auto_combo_build`），未开放 `shell` 等任意命令执行入口。
+- **配置快照与信号量原子绑定**：`submit_run` 在 UI 线程校验 `AgentAccessConfig.Enabled`、核对 `installRoot`、捕获最新 `configRevision`（传入 `expectedRevision` 时不一致即返回 `revision_conflict` 及当前修订号），并原子抢占 `TaskControl.TaskSemaphore`。若本地界面或前序运行已占用信号量，立即返回 `task_busy`（若为 Agent 运行则附带当前活动 `run` 快照），绝不重复并发启动。
+- **幂等防重发（`clientRequestId`）**：调用方可传入单行 `clientRequestId`（最长 128 字符）。若通信超时后以同一 `clientRequestId` 和相同 `taskId` 重发，即使当前任务仍在运行或后续 `configRevision` 已推进，也直接返回原 `run` 快照并标记 `deduplicated=true`；若复用同一 `clientRequestId` 提交不同 `taskId`，返回 `client_request_id_conflict`。
+- **会话解耦与落盘恢复**：每次状态跃迁（`running` → `stopping` → `succeeded` / `cancelled` / `failed`）均通过临时文件原子替换写入 `<InstallRoot>\User\AgentRuns\<runId>.json`。AI 聊天或桥接进程中途退出不会中断本地执行；重连或重启 `BetterGI.exe` 后仍可通过 `get_run(runId)` 读取同一运行记录（进程异常退出留下的非终态记录会在下次启动时自动对账为 `failed` / `host_restarted`）。
+- **精确取消**：`stop_run(runId)` 仅在 `runId` 匹配当前活动运行时触发取消（联动 `CancellationContext.Instance`），任务退出后归档为 `cancelled`（即使任务内部吞掉 `OperationCanceledException` 也不会误标为 `succeeded`）；对已结束的 `runId` 调用则幂等返回其真实终态。
+
+## 6. 分发包清单（`Automation/manifest.json`）
 
 由 `tools/publish-dist.ps1` 生成，字段：
 

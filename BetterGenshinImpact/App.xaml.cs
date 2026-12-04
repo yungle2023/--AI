@@ -159,6 +159,7 @@ public partial class App : Application
 
                 services.AddNavigationViewPageProvider();
                 services.AddSingleton(InstanceBootstrap.Current);
+                services.AddSingleton<BetterGenshinImpact.Service.Agent.AgentRunService>();
                 services.AddSingleton<InstanceService>();
                 services.AddHostedService(sp => sp.GetRequiredService<InstanceService>());
                 // App Host

@@ -28,6 +28,7 @@ public static class CapabilityCatalog
             ApiVersion = BetterGiChannel.AgentApiVersion,
             ConfigRevision = configRevision,
             Operations = AgentOperations.Supported,
+            RunnableTasks = AgentRunService.SupportedTaskIds,
             SoloTasks = catalog.SoloTasks,
             RealtimeTriggers = catalog.RealtimeTriggers,
             ConfigSections = catalog.ConfigSections,
@@ -67,13 +68,15 @@ public static class CapabilityCatalog
             {
                 var baseStem = StripSuffix(t.Name, "Task");
                 var candidateSection = $"{baseStem}Config";
+                var taskId = ToSnakeCase(baseStem);
                 return new AgentSoloTaskDescriptor
                 {
-                    Id = ToSnakeCase(baseStem),
+                    Id = taskId,
                     Name = TryReadSoloTaskName(t, baseStem),
                     TypeName = t.FullName ?? t.Name,
                     ConfigSection = configSectionSet.TryGetValue(candidateSection, out var matched) ? matched : null,
-                    HasParameterlessConstructor = t.GetConstructor(Type.EmptyTypes) is not null
+                    HasParameterlessConstructor = t.GetConstructor(Type.EmptyTypes) is not null,
+                    Runnable = AgentRunService.IsSupportedTask(taskId)
                 };
             })
             .OrderBy(d => d.Id, StringComparer.Ordinal)

@@ -30,6 +30,7 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
     private readonly InstanceMessageState _messageState = new();
     private readonly InstanceRequestHandler _requestHandler;
     private readonly RelativeMouseMessageHandler _relativeMouseMessageHandler;
+    private readonly AgentRunService? _agentRunService;
     private readonly CancellationTokenSource _lifetimeCancellationTokenSource = new();
     private readonly ConcurrentQueue<string[]> _pendingActivations = new();
     private readonly object _activationLock = new();
@@ -46,10 +47,12 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
         IServiceProvider serviceProvider,
         RawInputMonitor rawInputMonitor,
         ConfigService configService,
-        ILogger<InstanceService> logger)
+        ILogger<InstanceService> logger,
+        AgentRunService? agentRunService = null)
     {
         _bootstrap = bootstrap;
         _logger = logger;
+        _agentRunService = agentRunService;
         _relativeMouseMessageHandler = new RelativeMouseMessageHandler(
             Context,
             serviceProvider,
@@ -66,7 +69,8 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
             isApplicationReady: () => Volatile.Read(ref _applicationReady),
             getConfigRevision: () => configService.Get().ConfigRevision,
             isAgentEnabled: () => configService.Get().AgentAccessConfig.Enabled,
-            configService: configService);
+            configService: configService,
+            runService: agentRunService);
         _requestHandler = new InstanceRequestHandler(
             Context,
             _messageState,
@@ -124,6 +128,10 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
         }
 
         _lifetimeCancellationTokenSource.Cancel();
+        if (_agentRunService is not null)
+        {
+            await _agentRunService.OnHostStoppingAsync().ConfigureAwait(false);
+        }
         _relativeMouseMessageHandler.Stop();
 
         InstanceConnection? rootConnection;

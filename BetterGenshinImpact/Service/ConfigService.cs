@@ -449,6 +449,8 @@ public class ConfigService : IConfigService
         }
     }
 
+    internal long ReadCurrentRevision() => CaptureSnapshot(forSave: false).Revision;
+
     internal (bool Value, long Revision) ReadAgentBoolean(string section)
     {
         var snapshot = CaptureSnapshot(forSave: false);

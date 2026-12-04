@@ -83,6 +83,12 @@ try {
         throw "预期 installed_not_running，实际为 $($installedOffline.instance.state)"
     }
 
+    foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting', 'submit_run', 'get_run', 'stop_run') {
+        if ($installedOffline.tools -notcontains $requiredTool) {
+            throw "随包桥接缺少预期 MCP 工具：$requiredTool"
+        }
+    }
+
     $bridgeSizeKb = [Math]::Round((Get-Item -LiteralPath $bridgeExe).Length / 1KB, 1)
     $summary = [ordered]@{
         bridgePath = $bridgeExe

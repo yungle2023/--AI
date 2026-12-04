@@ -28,6 +28,7 @@ internal sealed class AgentRequestHandler
     private readonly Func<string> _getInstallRoot;
     private readonly Func<string> _getVersion;
     private readonly ConfigService? _configService;
+    private readonly AgentRunService? _runService;
     private readonly Dispatcher? _dispatcher;
 
     internal AgentRequestHandler(
@@ -39,17 +40,19 @@ internal sealed class AgentRequestHandler
         Func<string>? getInstallRoot = null,
         Func<string>? getVersion = null,
         ConfigService? configService = null,
-        Dispatcher? dispatcher = null)
+        Dispatcher? dispatcher = null,
+        AgentRunService? runService = null)
     {
         _context = context;
         _isApplicationReady = isApplicationReady;
         _getConfigRevision = getConfigRevision;
-        _isTaskBusy = isTaskBusy ?? (() => TaskControl.TaskSemaphore.CurrentCount == 0);
+        _isTaskBusy = isTaskBusy ?? (() => TaskControl.TaskSemaphore.CurrentCount == 0 || (runService?.HasActiveRun ?? false));
         _isAgentEnabled = isAgentEnabled ?? (() => true);
         _getInstallRoot = getInstallRoot ?? (() => Global.StartUpPath);
         _getVersion = getVersion ?? (() => Global.Version ?? "0.67.0");
         _configService = configService;
         _dispatcher = dispatcher;
+        _runService = runService;
     }
 
     internal async Task<InstanceIpcEnvelope> HandleAsync(
@@ -91,6 +94,11 @@ internal sealed class AgentRequestHandler
             AgentOperations.Capabilities => HandleCapabilities(request),
             AgentOperations.GetSetting or AgentOperations.SetSetting =>
                 await DispatchSettingAsync(request, cancellationToken).ConfigureAwait(false),
+            AgentOperations.SubmitRun =>
+                await DispatchSubmitRunAsync(request, cancellationToken).ConfigureAwait(false),
+            AgentOperations.GetRun => HandleGetRun(request),
+            AgentOperations.StopRun =>
+                await HandleStopRunAsync(request, cancellationToken).ConfigureAwait(false),
             _ => InstanceIpcEnvelope.Failure(
                 request,
                 "unsupported_agent_operation",
@@ -106,13 +114,9 @@ internal sealed class AgentRequestHandler
             return InstanceIpcEnvelope.Failure(request, "not_ready", "BetterGI 设置服务尚未就绪。");
         }
 
-        var bridgeRoot = request.Data?["installRoot"];
-        if (bridgeRoot?.Type != JTokenType.String
-            || !Path.IsPathFullyQualified(bridgeRoot.Value<string>()!)
-            || !string.Equals(NormalizeRoot(bridgeRoot.Value<string>()!), NormalizeRoot(_getInstallRoot()),
-                StringComparison.OrdinalIgnoreCase))
+        if (!TryValidateInstallRoot(request, out var rootMismatch))
         {
-            return InstanceIpcEnvelope.Failure(request, "install_root_mismatch", "桥接程序与运行中的 BetterGI 安装目录不同。");
+            return rootMismatch!;
         }
 
         var keyToken = request.Data?["key"];
@@ -173,25 +177,205 @@ internal sealed class AgentRequestHandler
             };
         }
 
+        return await RunOnUiDispatcherAsync(request, AccessSetting, "BetterGI 界面未及时处理设置请求。", cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<InstanceIpcEnvelope> DispatchSubmitRunAsync(
+        InstanceIpcEnvelope request,
+        CancellationToken cancellationToken)
+    {
+        if (_runService is null || !_isApplicationReady())
+        {
+            return InstanceIpcEnvelope.Failure(request, "not_ready", "BetterGI 任务运行服务尚未就绪。");
+        }
+
+        if (!TryValidateInstallRoot(request, out var rootMismatch))
+        {
+            return rootMismatch!;
+        }
+
+        var taskIdToken = request.Data?["taskId"];
+        if (taskIdToken?.Type != JTokenType.String || string.IsNullOrWhiteSpace(taskIdToken.Value<string>()))
+        {
+            return InstanceIpcEnvelope.Failure(request, "invalid_task", "taskId 必须为非空字符串。");
+        }
+
+        var taskId = taskIdToken.Value<string>()!.Trim();
+        if (!AgentRunService.IsSupportedTask(taskId))
+        {
+            return InstanceIpcEnvelope.Failure(request, "unknown_task", $"任务不在当前可投递白名单中：{taskId}");
+        }
+
+        string? clientRequestId = null;
+        var clientRequestToken = request.Data?["clientRequestId"];
+        if (clientRequestToken is not null && clientRequestToken.Type != JTokenType.Null)
+        {
+            if (clientRequestToken.Type != JTokenType.String
+                || !AgentRunService.TryNormalizeClientRequestId(clientRequestToken.Value<string>(), out clientRequestId))
+            {
+                return InstanceIpcEnvelope.Failure(
+                    request,
+                    "invalid_client_request_id",
+                    "clientRequestId 必须为不超过 128 个字符的单行字符串。");
+            }
+        }
+
+        long? expectedRevision = null;
+        var revisionToken = request.Data?["expectedRevision"];
+        if (revisionToken is not null && revisionToken.Type != JTokenType.Null)
+        {
+            if (revisionToken.Type != JTokenType.Integer
+                || !long.TryParse(
+                    revisionToken.ToString(Formatting.None),
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var parsedRevision)
+                || parsedRevision < 1)
+            {
+                return InstanceIpcEnvelope.Failure(request, "invalid_revision", "expectedRevision 必须为正的 64 位整数。");
+            }
+
+            expectedRevision = parsedRevision;
+        }
+
+        InstanceIpcEnvelope SubmitOnUi()
+        {
+            if (!_isAgentEnabled())
+            {
+                return InstanceIpcEnvelope.Failure(request, "agent_disabled_by_user", "玩家已暂停外部 AI 控制接入。");
+            }
+
+            var currentRevision = _configService is not null
+                ? _configService.ReadCurrentRevision()
+                : _getConfigRevision();
+            var outcome = _runService.SubmitRun(taskId, currentRevision, expectedRevision, clientRequestId);
+            return outcome.Success
+                ? InstanceIpcEnvelope.Response(request, outcome.Snapshot)
+                : InstanceIpcEnvelope.Failure(
+                    request,
+                    outcome.ErrorCode ?? "submit_failed",
+                    outcome.ErrorMessage ?? "任务提交失败。",
+                    outcome.Snapshot);
+        }
+
+        return await RunOnUiDispatcherAsync(request, SubmitOnUi, "BetterGI 界面未及时处理任务提交请求。", cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private InstanceIpcEnvelope HandleGetRun(InstanceIpcEnvelope request)
+    {
+        if (_runService is null || !_isApplicationReady())
+        {
+            return InstanceIpcEnvelope.Failure(request, "not_ready", "BetterGI 任务运行服务尚未就绪。");
+        }
+
+        if (!TryValidateInstallRoot(request, out var rootMismatch))
+        {
+            return rootMismatch!;
+        }
+
+        if (!TryReadRunId(request, out var runId, out var invalidRunEnvelope))
+        {
+            return invalidRunEnvelope!;
+        }
+
+        var snapshot = _runService.GetRun(runId!);
+        return snapshot is not null
+            ? InstanceIpcEnvelope.Response(request, snapshot)
+            : InstanceIpcEnvelope.Failure(request, "run_not_found", $"未找到运行记录：{runId}");
+    }
+
+    private async Task<InstanceIpcEnvelope> HandleStopRunAsync(
+        InstanceIpcEnvelope request,
+        CancellationToken cancellationToken)
+    {
+        if (_runService is null || !_isApplicationReady())
+        {
+            return InstanceIpcEnvelope.Failure(request, "not_ready", "BetterGI 任务运行服务尚未就绪。");
+        }
+
+        if (!TryValidateInstallRoot(request, out var rootMismatch))
+        {
+            return rootMismatch!;
+        }
+
+        if (!TryReadRunId(request, out var runId, out var invalidRunEnvelope))
+        {
+            return invalidRunEnvelope!;
+        }
+
+        var snapshot = await _runService.StopRunAsync(runId!, cancellationToken).ConfigureAwait(false);
+        return snapshot is not null
+            ? InstanceIpcEnvelope.Response(request, snapshot)
+            : InstanceIpcEnvelope.Failure(request, "run_not_found", $"未找到运行记录：{runId}");
+    }
+
+    private async Task<InstanceIpcEnvelope> RunOnUiDispatcherAsync(
+        InstanceIpcEnvelope request,
+        Func<InstanceIpcEnvelope> callback,
+        string timeoutMessage,
+        CancellationToken cancellationToken)
+    {
         var dispatcher = _dispatcher ?? Application.Current?.Dispatcher;
         if (dispatcher is null || dispatcher.CheckAccess())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return AccessSetting();
+            return callback();
         }
 
         using var dispatchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         dispatchCts.CancelAfter(SettingDispatchTimeout);
         try
         {
-            // 超时只取消尚未开始的操作。已进入 UI 线程的保存要等待明确结果。
-            return await dispatcher.InvokeAsync(AccessSetting, DispatcherPriority.Normal, dispatchCts.Token)
+            // 超时只取消尚未开始的操作。已进入 UI 线程的变更要等待明确结果。
+            return await dispatcher.InvokeAsync(callback, DispatcherPriority.Normal, dispatchCts.Token)
                 .Task.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return InstanceIpcEnvelope.Failure(request, "ui_timeout", "BetterGI 界面未及时处理设置请求。");
+            return InstanceIpcEnvelope.Failure(request, "ui_timeout", timeoutMessage);
         }
+    }
+
+    private bool TryValidateInstallRoot(InstanceIpcEnvelope request, out InstanceIpcEnvelope? errorEnvelope)
+    {
+        var bridgeRoot = request.Data?["installRoot"];
+        if (bridgeRoot?.Type != JTokenType.String
+            || !Path.IsPathFullyQualified(bridgeRoot.Value<string>()!)
+            || !string.Equals(
+                NormalizeRoot(bridgeRoot.Value<string>()!),
+                NormalizeRoot(_getInstallRoot()),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            errorEnvelope = InstanceIpcEnvelope.Failure(
+                request,
+                "install_root_mismatch",
+                "桥接程序与运行中的 BetterGI 安装目录不同。");
+            return false;
+        }
+
+        errorEnvelope = null;
+        return true;
+    }
+
+    private static bool TryReadRunId(
+        InstanceIpcEnvelope request,
+        out string? runId,
+        out InstanceIpcEnvelope? errorEnvelope)
+    {
+        var runIdToken = request.Data?["runId"];
+        var candidate = runIdToken?.Type == JTokenType.String ? runIdToken.Value<string>()?.Trim() : null;
+        if (!AgentRunService.IsValidRunId(candidate))
+        {
+            runId = null;
+            errorEnvelope = InstanceIpcEnvelope.Failure(request, "invalid_run_id", "runId 必须为合法的运行标识。");
+            return false;
+        }
+
+        runId = candidate;
+        errorEnvelope = null;
+        return true;
     }
 
     private static readonly BooleanSetting AutoPickSetting =

@@ -1,0 +1,1100 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Script;
+using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.AutoArtifactSalvage;
+using BetterGenshinImpact.GameTask.AutoBoss;
+using BetterGenshinImpact.GameTask.AutoCombo.ComboBuild;
+using BetterGenshinImpact.GameTask.AutoCook;
+using BetterGenshinImpact.GameTask.AutoDomain;
+using BetterGenshinImpact.GameTask.AutoFight;
+using BetterGenshinImpact.GameTask.AutoFight.Factory;
+using BetterGenshinImpact.GameTask.AutoFishing;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
+using BetterGenshinImpact.GameTask.AutoMusicGame;
+using BetterGenshinImpact.GameTask.AutoStygianOnslaught;
+using BetterGenshinImpact.GameTask.AutoWood;
+using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Service.Instance;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
+
+namespace BetterGenshinImpact.Service.Agent;
+
+/// <summary>
+/// 独立生命周期的 Agent 任务运行服务：
+/// <list type="bullet">
+/// <item>与 MCP 会话解耦：桥接进程断开或聊天关闭不会取消本地正在运行的任务；</item>
+/// <item>与软件主信号量（<see cref="TaskControl.TaskSemaphore"/>）及取消上下文双向协同；</item>
+/// <item>将每次状态跃迁原子持久化到 <c>&lt;InstallRoot&gt;\User\AgentRuns\&lt;runId&gt;.json</c>，支持重连与重启查询。</item>
+/// </list>
+/// </summary>
+public sealed partial class AgentRunService
+{
+    private const int MaxRetainedRuns = 200;
+    private const int MaxClientRequestIdLength = 128;
+    private const int FileReplaceRetryCount = 5;
+    private const int FileReplaceRetryDelayMs = 20;
+    private static readonly TimeSpan StopWaitBudget = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan HostStopWaitBudget = TimeSpan.FromSeconds(2);
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static readonly JsonSerializerSettings PersistedJsonSettings = new()
+    {
+        ContractResolver = InstanceIpcProtocol.SerializerSettings.ContractResolver,
+        NullValueHandling = NullValueHandling.Ignore,
+        Formatting = Formatting.Indented
+    };
+
+    private static readonly IReadOnlyDictionary<string, RunnableTaskDefinition> DefinitionsById =
+        BuildDefinitions();
+
+    public static string[] SupportedTaskIds { get; } =
+        DefinitionsById.Keys.OrderBy(id => id, StringComparer.Ordinal).ToArray();
+
+    public static bool IsSupportedTask(string? taskId) =>
+        !string.IsNullOrWhiteSpace(taskId) && DefinitionsById.ContainsKey(taskId);
+
+    public static bool IsValidRunId(string? runId) =>
+        !string.IsNullOrWhiteSpace(runId) && SafeRunIdRegex().IsMatch(runId);
+
+    public static bool TryNormalizeClientRequestId(string? raw, out string? normalized)
+    {
+        if (raw is null)
+        {
+            normalized = null;
+            return true;
+        }
+
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+        {
+            normalized = null;
+            return true;
+        }
+
+        if (trimmed.Length > MaxClientRequestIdLength || trimmed.Any(char.IsControl))
+        {
+            normalized = null;
+            return false;
+        }
+
+        normalized = trimmed;
+        return true;
+    }
+
+    private readonly object _sync = new();
+    private readonly Func<string> _getInstallRoot;
+    private readonly SemaphoreSlim _taskSemaphore;
+    private readonly Func<AgentRunExecutionContext, CancellationToken, Task> _executor;
+    private readonly bool _useGlobalCancellationContext;
+    private readonly int _hostProcessId;
+    private readonly Dictionary<string, AgentRunSnapshot> _runsById = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _runIdByClientRequestId = new(StringComparer.Ordinal);
+
+    private ActiveRunHandle? _activeRun;
+    private string? _initializedRunsDir;
+
+    public AgentRunService()
+        : this(
+            getInstallRoot: null,
+            taskSemaphore: null,
+            executor: null,
+            useGlobalCancellationContext: true,
+            hostProcessId: null)
+    {
+    }
+
+    internal AgentRunService(
+        Func<string>? getInstallRoot = null,
+        SemaphoreSlim? taskSemaphore = null,
+        Func<AgentRunExecutionContext, CancellationToken, Task>? executor = null,
+        bool? useGlobalCancellationContext = null,
+        int? hostProcessId = null)
+    {
+        _getInstallRoot = getInstallRoot ?? (() => Global.StartUpPath);
+        _taskSemaphore = taskSemaphore ?? TaskControl.TaskSemaphore;
+        _executor = executor ?? ExecuteProductionTaskAsync;
+        _useGlobalCancellationContext = useGlobalCancellationContext ?? (executor is null);
+        _hostProcessId = hostProcessId ?? Environment.ProcessId;
+    }
+
+    public bool HasActiveRun
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _activeRun is not null;
+            }
+        }
+    }
+
+    internal AgentSubmitRunOutcome SubmitRun(
+        string taskId,
+        long currentConfigRevision,
+        long? expectedRevision,
+        string? clientRequestId)
+    {
+        if (!DefinitionsById.TryGetValue(taskId, out var definition))
+        {
+            return AgentSubmitRunOutcome.Fail("unknown_task", $"任务不在当前可投递白名单中：{taskId}");
+        }
+
+        ActiveRunHandle? handleToLaunch = null;
+        AgentRunSnapshot? createdSnapshot = null;
+
+        lock (_sync)
+        {
+            var runsDir = EnsureInitializedNoLock();
+
+            // 1. 优先处理幂等重试：同一 clientRequestId 在超时重发时即使当前忙碌或后续配置已演进，也直接返回原运行记录。
+            if (clientRequestId is not null
+                && _runIdByClientRequestId.TryGetValue(clientRequestId, out var existingRunId)
+                && _runsById.TryGetValue(existingRunId, out var existingSnapshot))
+            {
+                if (!string.Equals(existingSnapshot.TaskId, definition.Id, StringComparison.Ordinal))
+                {
+                    return AgentSubmitRunOutcome.Fail(
+                        "client_request_id_conflict",
+                        $"clientRequestId「{clientRequestId}」已绑定到任务 {existingSnapshot.TaskId}，不能复用于 {definition.Id}。",
+                        existingSnapshot);
+                }
+
+                return AgentSubmitRunOutcome.Ok(WithDeduplicated(existingSnapshot));
+            }
+
+            // 2. 校验快照修订号（若调用方传入了 expectedRevision）。
+            if (expectedRevision.HasValue && currentConfigRevision != expectedRevision.Value)
+            {
+                var conflictSnapshot = new AgentRunSnapshot
+                {
+                    TaskId = definition.Id,
+                    TaskName = definition.Name,
+                    State = AgentRunStates.Failed,
+                    ConfigRevision = currentConfigRevision,
+                    HostProcessId = _hostProcessId,
+                    CreatedAt = DateTimeOffset.Now,
+                    ErrorCode = "revision_conflict",
+                    Message = "配置已改变，请重新读取后再提交任务。"
+                };
+                return AgentSubmitRunOutcome.Fail(
+                    "revision_conflict",
+                    "配置已改变，请重新读取后再提交任务。",
+                    conflictSnapshot);
+            }
+
+            // 3. 原子抢占任务信号量：若本地界面或前序运行正在占用，立即返回 task_busy，绝不重复并发启动。
+            if (_activeRun is not null || !_taskSemaphore.Wait(0))
+            {
+                var activeSnapshot = _activeRun is not null && _runsById.TryGetValue(_activeRun.RunId, out var currentActive)
+                    ? currentActive
+                    : null;
+                return AgentSubmitRunOutcome.Fail(
+                    "task_busy",
+                    "当前已有正在运行的任务，请等待其结束或先停止当前任务。",
+                    activeSnapshot);
+            }
+
+            var now = DateTimeOffset.Now;
+            var runId = $"run_{now.ToUniversalTime():yyyyMMddHHmmssfff}_{Guid.NewGuid().ToString("N")[..8]}";
+            createdSnapshot = new AgentRunSnapshot
+            {
+                RunId = runId,
+                ClientRequestId = clientRequestId,
+                TaskId = definition.Id,
+                TaskName = definition.Name,
+                State = AgentRunStates.Running,
+                ConfigRevision = currentConfigRevision,
+                HostProcessId = _hostProcessId,
+                CreatedAt = now,
+                StartedAt = now,
+                Message = $"任务「{definition.Name}」已启动。"
+            };
+
+            try
+            {
+                WriteRunFileAtomically(runsDir, createdSnapshot);
+            }
+            catch (Exception ex)
+            {
+                _taskSemaphore.Release();
+                return AgentSubmitRunOutcome.Fail(
+                    "run_persist_failed",
+                    $"无法写入任务运行记录：{ex.Message}");
+            }
+
+            _runsById[runId] = createdSnapshot;
+            if (clientRequestId is not null)
+            {
+                _runIdByClientRequestId[clientRequestId] = runId;
+            }
+
+            handleToLaunch = new ActiveRunHandle(runId, definition, createdSnapshot, runsDir);
+            _activeRun = handleToLaunch;
+            handleToLaunch.CompletionTask = Task.Run(() => ExecuteRunCoreAsync(handleToLaunch));
+        }
+
+        return AgentSubmitRunOutcome.Ok(createdSnapshot!);
+    }
+
+    internal AgentRunSnapshot? GetRun(string runId)
+    {
+        if (!IsValidRunId(runId))
+        {
+            return null;
+        }
+
+        lock (_sync)
+        {
+            var runsDir = EnsureInitializedNoLock();
+            if (_runsById.TryGetValue(runId, out var cached))
+            {
+                return cached;
+            }
+
+            var filePath = Path.Combine(runsDir, $"{runId}.json");
+            var loaded = TryReadRunFile(filePath);
+            if (loaded is not null)
+            {
+                _runsById[runId] = loaded;
+            }
+
+            return loaded;
+        }
+    }
+
+    internal async Task<AgentRunSnapshot?> StopRunAsync(string runId, CancellationToken cancellationToken = default)
+    {
+        if (!IsValidRunId(runId))
+        {
+            return null;
+        }
+
+        ActiveRunHandle? activeToStop;
+        AgentRunSnapshot? immediateSnapshot;
+
+        lock (_sync)
+        {
+            EnsureInitializedNoLock();
+            if (!_runsById.TryGetValue(runId, out var existing))
+            {
+                return null;
+            }
+
+            // 已处于终态，幂等返回其真实终态（不会误取消其它正在执行的 runId，也不会把 succeeded 篡改为 cancelled）。
+            if (AgentRunStates.IsTerminal(existing.State))
+            {
+                return existing;
+            }
+
+            if (_activeRun is null || !string.Equals(_activeRun.RunId, runId, StringComparison.Ordinal))
+            {
+                return existing;
+            }
+
+            activeToStop = _activeRun;
+            if (!activeToStop.StopRequested)
+            {
+                activeToStop.StopRequested = true;
+                var stoppingSnapshot = new AgentRunSnapshot
+                {
+                    RunId = existing.RunId,
+                    ClientRequestId = existing.ClientRequestId,
+                    TaskId = existing.TaskId,
+                    TaskName = existing.TaskName,
+                    State = AgentRunStates.Stopping,
+                    ConfigRevision = existing.ConfigRevision,
+                    HostProcessId = existing.HostProcessId,
+                    CreatedAt = existing.CreatedAt,
+                    StartedAt = existing.StartedAt,
+                    Message = $"正在停止任务「{existing.TaskName}」…"
+                };
+                _runsById[runId] = stoppingSnapshot;
+                TryPersistRunBestEffort(activeToStop.RunsDirectory, stoppingSnapshot);
+                immediateSnapshot = stoppingSnapshot;
+            }
+            else
+            {
+                immediateSnapshot = existing;
+            }
+        }
+
+        SignalCancellation(activeToStop);
+
+        try
+        {
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            waitCts.CancelAfter(StopWaitBudget);
+            await activeToStop.CompletionTask.WaitAsync(waitCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // 超出短等待窗口时立即先返回 stopping，后台结束后会自动落盘为 cancelled。
+        }
+
+        return GetRun(runId) ?? immediateSnapshot;
+    }
+
+    internal async Task OnHostStoppingAsync()
+    {
+        ActiveRunHandle? active;
+        lock (_sync)
+        {
+            active = _activeRun;
+            if (active is not null)
+            {
+                active.StopRequested = true;
+            }
+        }
+
+        if (active is null)
+        {
+            return;
+        }
+
+        SignalCancellation(active);
+        try
+        {
+            await active.CompletionTask.WaitAsync(HostStopWaitBudget).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 宿主退出阶段不抛异常；若未在预算内收尾，下次启动恢复时也会将未终态记录对账为 host_restarted。
+        }
+    }
+
+    private async Task ExecuteRunCoreAsync(ActiveRunHandle handle)
+    {
+        string terminalState = AgentRunStates.Succeeded;
+        string? errorCode = null;
+        string? message = $"任务「{handle.Definition.Name}」执行完成。";
+        CancellationTokenRegistration globalCancelReg = default;
+
+        try
+        {
+            if (_useGlobalCancellationContext)
+            {
+                CancellationContext.Instance.Set();
+                globalCancelReg = CancellationContext.Instance.Cts.Token.Register(() =>
+                {
+                    lock (_sync)
+                    {
+                        if (ReferenceEquals(_activeRun, handle))
+                        {
+                            handle.StopRequested = true;
+                        }
+                    }
+
+                    handle.SafeCancel();
+                });
+            }
+
+            if (handle.StopRequested || handle.Cts.IsCancellationRequested)
+            {
+                terminalState = AgentRunStates.Cancelled;
+                errorCode = "cancelled";
+                message = "任务在启动阶段已取消。";
+            }
+            else
+            {
+                var execContext = new AgentRunExecutionContext(
+                    handle.RunId,
+                    handle.Definition.Id,
+                    handle.Definition.Name,
+                    handle.InitialSnapshot.ConfigRevision,
+                    handle.Definition);
+
+                await _executor(execContext, handle.Cts.Token).ConfigureAwait(false);
+
+                if (handle.StopRequested
+                    || handle.Cts.IsCancellationRequested
+                    || (_useGlobalCancellationContext && CancellationContext.Instance.IsCancellationRequested))
+                {
+                    terminalState = AgentRunStates.Cancelled;
+                    errorCode = "cancelled";
+                    message = "任务已取消。";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (handle.StopRequested
+                || handle.Cts.IsCancellationRequested
+                || (_useGlobalCancellationContext && CancellationContext.Instance.IsCancellationRequested)
+                || ex is OperationCanceledException)
+            {
+                terminalState = AgentRunStates.Cancelled;
+                errorCode = "cancelled";
+                message = "任务已取消。";
+            }
+            else if (ex is AgentTaskFailureException failure)
+            {
+                terminalState = AgentRunStates.Failed;
+                errorCode = failure.ErrorCode;
+                message = failure.Message;
+            }
+            else if (ex is NormalEndException normalEnd)
+            {
+                if (IsNormalCompletionMessage(normalEnd.Message))
+                {
+                    terminalState = AgentRunStates.Succeeded;
+                    errorCode = null;
+                    message = normalEnd.Message;
+                }
+                else if (string.Equals(normalEnd.Message, "取消自动任务", StringComparison.Ordinal))
+                {
+                    terminalState = AgentRunStates.Cancelled;
+                    errorCode = "cancelled";
+                    message = "任务已取消。";
+                }
+                else
+                {
+                    terminalState = AgentRunStates.Failed;
+                    errorCode = "task_aborted";
+                    message = normalEnd.Message;
+                }
+            }
+            else
+            {
+                terminalState = AgentRunStates.Failed;
+                errorCode = "task_exception";
+                message = ex.Message;
+            }
+        }
+        finally
+        {
+            await globalCancelReg.DisposeAsync().ConfigureAwait(false);
+            if (_useGlobalCancellationContext)
+            {
+                CancellationContext.Instance.Clear();
+                RunnerContext.Instance.Clear();
+            }
+
+            lock (_sync)
+            {
+                var previous = _runsById.GetValueOrDefault(handle.RunId, handle.InitialSnapshot);
+                var completed = new AgentRunSnapshot
+                {
+                    RunId = previous.RunId,
+                    ClientRequestId = previous.ClientRequestId,
+                    TaskId = previous.TaskId,
+                    TaskName = previous.TaskName,
+                    State = terminalState,
+                    ConfigRevision = previous.ConfigRevision,
+                    HostProcessId = previous.HostProcessId,
+                    CreatedAt = previous.CreatedAt,
+                    StartedAt = previous.StartedAt,
+                    EndedAt = DateTimeOffset.Now,
+                    ErrorCode = errorCode,
+                    Message = message
+                };
+
+                // 先持久化并更新终态，再在同一把锁内释放信号量：
+                // 保证观察到 busy=false 时记录必为终态，且观察到终态后立即提交下一任务不会误触 task_busy。
+                TryPersistRunBestEffort(handle.RunsDirectory, completed);
+                _runsById[handle.RunId] = completed;
+                if (ReferenceEquals(_activeRun, handle))
+                {
+                    _activeRun = null;
+                }
+
+                _taskSemaphore.Release();
+            }
+
+            handle.DisposeCts();
+        }
+    }
+
+    private static async Task ExecuteProductionTaskAsync(
+        AgentRunExecutionContext context,
+        CancellationToken cancellationToken)
+    {
+        var config = TaskContext.Instance().Config;
+        context.Definition.ValidatePreconditions?.Invoke(config);
+
+        await EnsureGameRuntimeReadyAsync(config, context.Definition.WaitForMainUi, cancellationToken)
+            .ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // 在截图器就绪并绑定 TaskContext 后再实例化任务，避免任务构造函数读取未初始化的 GameHandle / SystemInfo。
+        var soloTask = context.Definition.CreateTask(config);
+        var runner = new TaskRunner();
+        var runnerInitialized = false;
+        try
+        {
+            RunnerContext.Instance.Clear();
+            runner.Init();
+            runnerInitialized = true;
+            await soloTask.Start(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (runnerInitialized)
+            {
+                try
+                {
+                    runner.End();
+                }
+                catch (Exception ex)
+                {
+                    TaskControl.Logger.LogWarning(ex, "Agent 任务结束清理异常：{TaskId}", context.TaskId);
+                }
+            }
+        }
+    }
+
+    private static async Task EnsureGameRuntimeReadyAsync(
+        AllConfig config,
+        bool waitForMainUi,
+        CancellationToken cancellationToken)
+    {
+        var gameRuntimeService = App.GetService<GameRuntimeService>()
+                                 ?? throw new AgentTaskFailureException("runtime_unavailable", "游戏运行环境服务尚未初始化。");
+
+        if (!gameRuntimeService.IsRunning)
+        {
+            // 先做无弹窗前置检查，避免 Win32RuntimeProvider 在无人值守/AI 调用时弹出模态 MessageBox 阻塞线程。
+            if (gameRuntimeService.Kind == GameRuntimeKind.Win32Window)
+            {
+                var hWnd = SystemControl.FindGenshinImpactHandle();
+                if (hWnd == IntPtr.Zero)
+                {
+                    if (!config.GenshinStartConfig.LinkedStartEnabled)
+                    {
+                        throw new AgentTaskFailureException(
+                            "game_not_running",
+                            "未找到正在运行的原神窗口，且未开启联动启动原神。请先启动原神后再试。");
+                    }
+
+                    if (string.IsNullOrWhiteSpace(config.GenshinStartConfig.InstallPath)
+                        || !File.Exists(config.GenshinStartConfig.InstallPath))
+                    {
+                        throw new AgentTaskFailureException(
+                            "game_install_path_missing",
+                            "已开启联动启动原神，但尚未配置有效的原神安装路径。");
+                    }
+                }
+            }
+
+            var started = await gameRuntimeService.StartAsync(cancellationToken).ConfigureAwait(false);
+            if (!started || !gameRuntimeService.IsRunning || !TaskContext.Instance().IsInitialized)
+            {
+                throw new AgentTaskFailureException("capture_start_failed", "未能启动原神窗口截图器。");
+            }
+
+            if (waitForMainUi)
+            {
+                await WaitForGameMainUiAsync(gameRuntimeService, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        else if (!TaskContext.Instance().IsInitialized)
+        {
+            throw new AgentTaskFailureException("capture_not_initialized", "截图器尚未完成初始化。");
+        }
+
+        var pendingUpdate = ScriptRepoUpdater.Instance.CommandLineAutoUpdateTask;
+        if (pendingUpdate is not null)
+        {
+            await pendingUpdate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            ScriptRepoUpdater.Instance.CommandLineAutoUpdateTask = null;
+        }
+    }
+
+    private static async Task WaitForGameMainUiAsync(
+        GameRuntimeService gameRuntimeService,
+        CancellationToken cancellationToken)
+    {
+        await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!gameRuntimeService.IsRunning || !TaskContext.Instance().IsInitialized)
+            {
+                throw new AgentTaskFailureException("capture_stopped", "等待进入游戏主界面期间截图器已停止。");
+            }
+
+            using var content = TaskControl.CaptureToRectArea();
+            if (Bv.IsInMainUi(content) || Bv.IsInAnyClosableUi(content) || Bv.IsInDomain(content))
+            {
+                return;
+            }
+
+            if (sw.Elapsed > TimeSpan.FromMinutes(4))
+            {
+                throw new AgentTaskFailureException("main_ui_timeout", "等待进入原神主界面超时。");
+            }
+
+            await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void SignalCancellation(ActiveRunHandle handle)
+    {
+        handle.SafeCancel();
+        if (_useGlobalCancellationContext)
+        {
+            CancellationContext.Instance.Cancel();
+        }
+    }
+
+    private string EnsureInitializedNoLock()
+    {
+        var installRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_getInstallRoot()));
+        var runsDir = Path.Combine(installRoot, "User", "AgentRuns");
+        if (string.Equals(_initializedRunsDir, runsDir, StringComparison.OrdinalIgnoreCase))
+        {
+            return runsDir;
+        }
+
+        _runsById.Clear();
+        _runIdByClientRequestId.Clear();
+        Directory.CreateDirectory(runsDir);
+
+        var loadedRuns = new List<(AgentRunSnapshot Snapshot, string FilePath)>();
+        foreach (var filePath in Directory.EnumerateFiles(runsDir, "*.json"))
+        {
+            var snapshot = TryReadRunFile(filePath);
+            if (snapshot is null || !IsValidRunId(snapshot.RunId))
+            {
+                continue;
+            }
+
+            if (!AgentRunStates.IsTerminal(snapshot.State))
+            {
+                snapshot = new AgentRunSnapshot
+                {
+                    RunId = snapshot.RunId,
+                    ClientRequestId = snapshot.ClientRequestId,
+                    TaskId = snapshot.TaskId,
+                    TaskName = snapshot.TaskName,
+                    State = AgentRunStates.Failed,
+                    ConfigRevision = snapshot.ConfigRevision,
+                    HostProcessId = snapshot.HostProcessId,
+                    CreatedAt = snapshot.CreatedAt,
+                    StartedAt = snapshot.StartedAt,
+                    EndedAt = DateTimeOffset.Now,
+                    ErrorCode = "host_restarted",
+                    Message = "BetterGI 进程在任务完成前已退出，运行记录已对账为中断。"
+                };
+                TryPersistRunBestEffort(runsDir, snapshot);
+            }
+
+            loadedRuns.Add((snapshot, filePath));
+        }
+
+        var ordered = loadedRuns
+            .OrderByDescending(x => x.Snapshot.CreatedAt)
+            .ThenByDescending(x => x.Snapshot.RunId, StringComparer.Ordinal)
+            .ToList();
+
+        for (var index = 0; index < ordered.Count; index++)
+        {
+            var (snapshot, filePath) = ordered[index];
+            if (index >= MaxRetainedRuns && AgentRunStates.IsTerminal(snapshot.State))
+            {
+                TryDeleteFile(filePath);
+                continue;
+            }
+
+            _runsById[snapshot.RunId] = snapshot;
+            if (!string.IsNullOrWhiteSpace(snapshot.ClientRequestId)
+                && !_runIdByClientRequestId.ContainsKey(snapshot.ClientRequestId))
+            {
+                _runIdByClientRequestId[snapshot.ClientRequestId] = snapshot.RunId;
+            }
+        }
+
+        _initializedRunsDir = runsDir;
+        return runsDir;
+    }
+
+    private static AgentRunSnapshot WithDeduplicated(AgentRunSnapshot snapshot) => new()
+    {
+        RunId = snapshot.RunId,
+        ClientRequestId = snapshot.ClientRequestId,
+        TaskId = snapshot.TaskId,
+        TaskName = snapshot.TaskName,
+        State = snapshot.State,
+        ConfigRevision = snapshot.ConfigRevision,
+        HostProcessId = snapshot.HostProcessId,
+        CreatedAt = snapshot.CreatedAt,
+        StartedAt = snapshot.StartedAt,
+        EndedAt = snapshot.EndedAt,
+        Deduplicated = true,
+        ErrorCode = snapshot.ErrorCode,
+        Message = snapshot.Message
+    };
+
+    private static bool IsNormalCompletionMessage(string? message) =>
+        message is "战斗结束"
+            or "对战已结束,停止自动打牌！"
+            or "策略中所有指令已经执行完毕，结束自动打牌";
+
+    private static void TryPersistRunBestEffort(string runsDir, AgentRunSnapshot snapshot)
+    {
+        try
+        {
+            WriteRunFileAtomically(runsDir, snapshot);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "持久化 Agent 运行记录失败：{RunId}", snapshot.RunId);
+        }
+    }
+
+    private static void WriteRunFileAtomically(string runsDir, AgentRunSnapshot snapshot)
+    {
+        Directory.CreateDirectory(runsDir);
+        var destination = Path.Combine(runsDir, $"{snapshot.RunId}.json");
+        var tempFile = Path.Combine(runsDir, $"{snapshot.RunId}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp");
+        var json = JsonConvert.SerializeObject(snapshot, PersistedJsonSettings);
+        try
+        {
+            using (var stream = new FileStream(tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                var bytes = Utf8NoBom.GetBytes(json);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tempFile, destination, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (attempt < FileReplaceRetryCount
+                                           && ex is IOException or UnauthorizedAccessException)
+                {
+                    Thread.Sleep(FileReplaceRetryDelayMs);
+                }
+            }
+        }
+        finally
+        {
+            TryDeleteFile(tempFile);
+        }
+    }
+
+    private static AgentRunSnapshot? TryReadRunFile(string filePath)
+    {
+        try
+        {
+            if (!File.Exists(filePath))
+            {
+                return null;
+            }
+
+            var json = File.ReadAllText(filePath, Encoding.UTF8);
+            return JsonConvert.DeserializeObject<AgentRunSnapshot>(json, PersistedJsonSettings);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static IReadOnlyDictionary<string, RunnableTaskDefinition> BuildDefinitions()
+    {
+        var items = new RunnableTaskDefinition[]
+        {
+            new(
+                "auto_cook",
+                "自动烹饪",
+                WaitForMainUi: true,
+                ValidatePreconditions: null,
+                CreateTask: _ => new AutoCookTask()),
+            new(
+                "auto_ley_line_outcrop",
+                "自动地脉花",
+                WaitForMainUi: true,
+                ValidatePreconditions: null,
+                CreateTask: config =>
+                {
+                    NormalizeLeyLineOutcropType(config.AutoLeyLineOutcropConfig);
+                    var param = new AutoLeyLineOutcropParam();
+                    param.SetAutoLeyLineOutcropConfig(config.AutoLeyLineOutcropConfig);
+                    return new AutoLeyLineOutcropTask(param);
+                }),
+            new(
+                "auto_domain",
+                "自动秘境",
+                WaitForMainUi: true,
+                ValidatePreconditions: config => ResolveFightStrategyOrThrow(config.AutoFightConfig.StrategyName),
+                CreateTask: config =>
+                {
+                    var path = ResolveFightStrategyOrThrow(config.AutoFightConfig.StrategyName);
+                    return new AutoDomainTask(new AutoDomainParam(0, path));
+                }),
+            new(
+                "auto_boss",
+                "自动首领讨伐",
+                WaitForMainUi: true,
+                ValidatePreconditions: config => ResolveFightStrategyOrThrow(config.AutoBossConfig.StrategyName),
+                CreateTask: config =>
+                {
+                    var path = ResolveFightStrategyOrThrow(config.AutoBossConfig.StrategyName);
+                    var param = new AutoBossParam(path);
+                    param.SetAutoBossConfig(config.AutoBossConfig);
+                    return new AutoBossTask(param);
+                }),
+            new(
+                "auto_fight",
+                "自动战斗",
+                WaitForMainUi: true,
+                ValidatePreconditions: config => ResolveFightStrategyOrThrow(config.AutoFightConfig.StrategyName),
+                CreateTask: config =>
+                {
+                    var path = ResolveFightStrategyOrThrow(config.AutoFightConfig.StrategyName);
+                    var param = new AutoFightParam(path, config.AutoFightConfig);
+                    return CombatTaskFactoryProvider.GetFactory(path).CreateTask(param);
+                }),
+            new(
+                "auto_wood",
+                "自动伐木",
+                WaitForMainUi: true,
+                ValidatePreconditions: null,
+                CreateTask: _ => new AutoWoodTask(new WoodTaskParam(0, 2000))),
+            new(
+                "auto_fishing",
+                "钓鱼独立任务",
+                WaitForMainUi: true,
+                ValidatePreconditions: null,
+                CreateTask: config => new AutoFishingTask(
+                    AutoFishingTaskParam.BuildFromConfig(config.AutoFishingConfig, saveScreenshotOnKeyTick: false))),
+            new(
+                "auto_music_game",
+                "自动音游",
+                WaitForMainUi: false,
+                ValidatePreconditions: null,
+                CreateTask: _ => new AutoMusicGameTask(new AutoMusicGameParam())),
+            new(
+                "auto_album",
+                "自动音游专辑",
+                WaitForMainUi: false,
+                ValidatePreconditions: null,
+                CreateTask: _ => new AutoAlbumTask(new AutoMusicGameParam())),
+            new(
+                "auto_artifact_salvage",
+                "圣遗物分解独立任务",
+                WaitForMainUi: true,
+                ValidatePreconditions: config =>
+                {
+                    if (!int.TryParse(config.AutoArtifactSalvageConfig.MaxArtifactStar, out var star)
+                        || star is < 1 or > 4)
+                    {
+                        throw new AgentTaskFailureException("invalid_task_config", "圣遗物分解最大星级配置无效（需为 1~4）。");
+                    }
+                },
+                CreateTask: config =>
+                {
+                    var star = int.Parse(config.AutoArtifactSalvageConfig.MaxArtifactStar);
+                    return new AutoArtifactSalvageTask(new AutoArtifactSalvageTaskParam(
+                        star,
+                        config.AutoArtifactSalvageConfig.JavaScript,
+                        config.AutoArtifactSalvageConfig.ArtifactSetFilter,
+                        config.AutoArtifactSalvageConfig.MaxNumToCheck,
+                        config.AutoArtifactSalvageConfig.RecognitionFailurePolicy));
+                }),
+            new(
+                "auto_genius_invokation",
+                "自动七圣召唤",
+                WaitForMainUi: false,
+                ValidatePreconditions: config => ReadGeniusInvokationStrategyOrThrow(config),
+                CreateTask: config =>
+                {
+                    var strategyContent = ReadGeniusInvokationStrategyOrThrow(config);
+                    return new AutoGeniusInvokationTask(new GeniusInvokationTaskParam(strategyContent));
+                }),
+            new(
+                "auto_stygian_onslaught",
+                "自动幽境危战",
+                WaitForMainUi: false,
+                ValidatePreconditions: config => ResolveFightStrategyOrThrow(config.AutoStygianOnslaughtConfig.StrategyName),
+                CreateTask: config =>
+                {
+                    var path = ResolveFightStrategyOrThrow(config.AutoStygianOnslaughtConfig.StrategyName);
+                    var param = new AutoStygianOnslaughtParam();
+                    param.SetAutoStygianOnslaughtConfig(config.AutoStygianOnslaughtConfig);
+                    return new AutoStygianOnslaughtTask(param, path);
+                }),
+            new(
+                "auto_combo_build",
+                "自动连招",
+                WaitForMainUi: true,
+                ValidatePreconditions: null,
+                CreateTask: _ => new AutoComboBuildTask())
+        };
+
+        return items.ToDictionary(x => x.Id, StringComparer.Ordinal);
+    }
+
+    private static void NormalizeLeyLineOutcropType(AutoLeyLineOutcropConfig config)
+    {
+        if (config.LeyLineOutcropType == "蓝花（经验书）")
+        {
+            config.LeyLineOutcropType = "启示之花";
+        }
+        else if (config.LeyLineOutcropType == "黄花（摩拉）")
+        {
+            config.LeyLineOutcropType = "藏金之花";
+        }
+        else if (config.LeyLineOutcropType is not ("启示之花" or "藏金之花"))
+        {
+            config.LeyLineOutcropType = "启示之花";
+        }
+    }
+
+    private static string ResolveFightStrategyOrThrow(string? strategyName)
+    {
+        if (string.IsNullOrWhiteSpace(strategyName))
+        {
+            throw new AgentTaskFailureException("invalid_task_config", "尚未在战斗配置中选择战斗策略。");
+        }
+
+        string path;
+        if (string.Equals("根据队伍自动选择", strategyName, StringComparison.Ordinal))
+        {
+            path = Global.Absolute(@"User\AutoFight\");
+        }
+        else if (string.Equals(AutoFightParam.ComboStrategyName, strategyName, StringComparison.Ordinal))
+        {
+            return strategyName;
+        }
+        else
+        {
+            (path, _) = AutoFightParam.ResolveStrategyPath(strategyName);
+        }
+
+        if (!File.Exists(path) && !Directory.Exists(path))
+        {
+            throw new AgentTaskFailureException("invalid_task_config", $"所选战斗策略文件不存在：{strategyName}");
+        }
+
+        return path;
+    }
+
+    private static string ReadGeniusInvokationStrategyOrThrow(AllConfig config)
+    {
+        var strategyName = config.AutoGeniusInvokationConfig.StrategyName;
+        if (string.IsNullOrWhiteSpace(strategyName))
+        {
+            throw new AgentTaskFailureException("invalid_task_config", "尚未选择七圣召唤策略。");
+        }
+
+        var path = Global.Absolute(@"User\AutoGeniusInvokation\" + strategyName + ".txt");
+        if (!File.Exists(path))
+        {
+            throw new AgentTaskFailureException("invalid_task_config", $"七圣召唤策略文件不存在：{strategyName}");
+        }
+
+        return File.ReadAllText(path);
+    }
+
+    [GeneratedRegex(@"^[A-Za-z0-9_-]{1,80}$", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeRunIdRegex();
+
+    private sealed class ActiveRunHandle(
+        string runId,
+        RunnableTaskDefinition definition,
+        AgentRunSnapshot initialSnapshot,
+        string runsDirectory)
+    {
+        public string RunId { get; } = runId;
+
+        public RunnableTaskDefinition Definition { get; } = definition;
+
+        public AgentRunSnapshot InitialSnapshot { get; } = initialSnapshot;
+
+        public string RunsDirectory { get; } = runsDirectory;
+
+        public CancellationTokenSource Cts { get; } = new();
+
+        public volatile bool StopRequested;
+
+        public Task CompletionTask { get; set; } = Task.CompletedTask;
+
+        public void SafeCancel()
+        {
+            try
+            {
+                Cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public void DisposeCts()
+        {
+            try
+            {
+                Cts.Dispose();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+}
+
+internal sealed record RunnableTaskDefinition(
+    string Id,
+    string Name,
+    bool WaitForMainUi,
+    Action<AllConfig>? ValidatePreconditions,
+    Func<AllConfig, ISoloTask> CreateTask);
+
+internal sealed record AgentRunExecutionContext(
+    string RunId,
+    string TaskId,
+    string TaskName,
+    long ConfigRevision,
+    RunnableTaskDefinition Definition);
+
+internal sealed record AgentSubmitRunOutcome(
+    bool Success,
+    AgentRunSnapshot? Snapshot,
+    string? ErrorCode,
+    string? ErrorMessage)
+{
+    public static AgentSubmitRunOutcome Ok(AgentRunSnapshot snapshot) =>
+        new(true, snapshot, null, null);
+
+    public static AgentSubmitRunOutcome Fail(string errorCode, string errorMessage, AgentRunSnapshot? snapshot = null) =>
+        new(false, snapshot, errorCode, errorMessage);
+}
+
+internal sealed class AgentTaskFailureException(string errorCode, string message) : Exception(message)
+{
+    public string ErrorCode { get; } = errorCode;
+}
