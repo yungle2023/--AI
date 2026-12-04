@@ -4,11 +4,29 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Instance;
+using BetterGenshinImpact.Service.Instance.MessageHandlers;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests.Agent;
 
 public class AgentIpcAndBridgeTests
 {
+    internal static string LocateRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "BetterGenshinImpact.sln")))
+            {
+                return dir.FullName;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new DirectoryNotFoundException($"无法从 {AppContext.BaseDirectory} 向上定位包含 BetterGenshinImpact.sln 的仓库根目录。");
+    }
+
     [Fact]
     public void ChannelIdentifiers_ShouldIsolateModularFromOfficialAndDev()
     {
@@ -36,6 +54,64 @@ public class AgentIpcAndBridgeTests
         var resolved = AgentPipeClient.ResolveInstallRootFromBridgePath(bridgePath);
 
         Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(tempRoot)), resolved);
+    }
+
+    [Fact]
+    public async Task InstanceRequestHandler_ShouldRouteAgentOperationsOverRealPipeConnection()
+    {
+        var pipeName = $"BetterGI.Modular.v2.route-{Guid.NewGuid():N}.root";
+        var currentSession = Process.GetCurrentProcess().SessionId;
+        var context = new InstanceContext(BetterGiInstanceType.Primary, pipeName, currentSession);
+        var agentHandler = new AgentRequestHandler(
+            context,
+            isApplicationReady: () => true,
+            getConfigRevision: () => 21,
+            isTaskBusy: () => false);
+        var requestHandler = new InstanceRequestHandler(
+            context,
+            new InstanceMessageState(),
+            relativeMouseMessageHandler: null!,
+            agentHandler,
+            enqueueActivation: _ => { },
+            dispatchWebViewMessage: _ => { },
+            NullLogger.Instance);
+
+        await using var server = new NamedPipeServerStream(
+            pipeName,
+            PipeDirection.InOut,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous);
+        await using var client = new NamedPipeClientStream(
+            ".",
+            pipeName,
+            PipeDirection.InOut,
+            PipeOptions.Asynchronous);
+
+        var acceptTask = server.WaitForConnectionAsync();
+        await client.ConnectAsync();
+        await acceptTask;
+
+        await using var instanceConnection = new InstanceConnection(server, owner: null!, NullLogger.Instance);
+
+        var helloEnvelope = await requestHandler.HandleAsync(
+            instanceConnection,
+            InstanceIpcEnvelope.Request(AgentOperations.Hello),
+            CancellationToken.None);
+        Assert.NotNull(helloEnvelope);
+        Assert.Equal(true, helloEnvelope!.Success);
+        var hello = helloEnvelope.Data!.ToObject<AgentHelloResponse>(InstanceIpcProtocol.Serializer)!;
+        Assert.Equal("modular", hello.Channel);
+        Assert.Equal(21, hello.ConfigRevision);
+
+        var capsEnvelope = await requestHandler.HandleAsync(
+            instanceConnection,
+            InstanceIpcEnvelope.Request(AgentOperations.Capabilities),
+            CancellationToken.None);
+        Assert.NotNull(capsEnvelope);
+        Assert.Equal(true, capsEnvelope!.Success);
+        var caps = capsEnvelope!.Data!.ToObject<AgentCapabilitiesResponse>(InstanceIpcProtocol.Serializer)!;
+        Assert.Contains(caps.SoloTasks, t => t.Id == "auto_ley_line_outcrop" && t.Name == "自动地脉花");
     }
 
     [Fact]
@@ -88,7 +164,7 @@ public class AgentIpcAndBridgeTests
     }
 
     [Fact]
-    public void CapabilityCatalog_ShouldReflectSoloTasksTriggersAndConfigSections()
+    public void CapabilityCatalog_ShouldReflectSoloTasksTriggersRealNamesAndConfigSections()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"bgi-cap-{Guid.NewGuid():N}");
         var skillsDir = Path.Combine(tempRoot, "Automation", "skills");
@@ -101,9 +177,18 @@ public class AgentIpcAndBridgeTests
             Assert.Equal("modular", capabilities.Channel);
             Assert.Equal(12, capabilities.ConfigRevision);
             Assert.Equal(skillsDir, capabilities.SkillsDirectory);
-            Assert.Contains(capabilities.SoloTasks, t => t.Id == "auto_ley_line_outcrop" && t.ConfigSection == "AutoLeyLineOutcropConfig");
-            Assert.Contains(capabilities.SoloTasks, t => t.Id == "auto_domain" && t.ConfigSection == "AutoDomainConfig");
-            Assert.Contains(capabilities.RealtimeTriggers, t => t.Id == "auto_pick" && t.ConfigSection == "AutoPickConfig");
+            Assert.Contains(capabilities.SoloTasks, t =>
+                t.Id == "auto_ley_line_outcrop"
+                && t.Name == "自动地脉花"
+                && t.ConfigSection == "AutoLeyLineOutcropConfig");
+            Assert.Contains(capabilities.SoloTasks, t =>
+                t.Id == "auto_domain"
+                && t.Name == "自动秘境"
+                && t.ConfigSection == "AutoDomainConfig");
+            Assert.Contains(capabilities.RealtimeTriggers, t =>
+                t.Id == "auto_pick"
+                && t.Name == "自动拾取"
+                && t.ConfigSection == "AutoPickConfig");
             Assert.Contains("AutoPickConfig", capabilities.ConfigSections);
             Assert.Contains("AutoLeyLineOutcropConfig", capabilities.ConfigSections);
             Assert.DoesNotContain(capabilities.RealtimeTriggers, t => t.TypeName.EndsWith("TestTrigger", StringComparison.Ordinal));
@@ -118,7 +203,7 @@ public class AgentIpcAndBridgeTests
     }
 
     [Fact]
-    public void AllConfig_ConfigRevision_ShouldIncrementWithoutRecursiveNotification()
+    public void AllConfig_ConfigRevision_ShouldChangeWithoutRecursiveNotification()
     {
         var config = new AllConfig();
         var notifyCount = 0;
@@ -130,14 +215,59 @@ public class AgentIpcAndBridgeTests
         config.AutoPickConfig.Enabled = !config.AutoPickConfig.Enabled;
         Assert.Equal(1, notifyCount);
 
-        var rev = config.IncrementRevision();
-        Assert.Equal(2, rev);
+        config.ConfigRevision = 2;
         Assert.Equal(2, config.ConfigRevision);
         Assert.Equal(1, notifyCount);
     }
 
     [Fact]
-    public async Task AgentPipeClient_ShouldHandleThreeStatesAndCoexistWithOfficialAndDevPipes()
+    public async Task AgentPipeClient_ShouldReportUnresponsiveWhenPipeAcceptsButStalls()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"bgi-stall-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        await File.WriteAllBytesAsync(Path.Combine(tempRoot, "BetterGI.exe"), [0x4D, 0x5A]);
+        var stalledPipe = $"BetterGI.Modular.v2.stall-{Guid.NewGuid():N}.root";
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var server = new NamedPipeServerStream(
+            stalledPipe,
+            PipeDirection.InOut,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous);
+
+        var serverStallTask = Task.Run(async () =>
+        {
+            await server.WaitForConnectionAsync(cts.Token);
+            await Task.Delay(TimeSpan.FromSeconds(2), cts.Token);
+        }, cts.Token);
+
+        try
+        {
+            var client = new AgentPipeClient(
+                bridgePath: Path.Combine(tempRoot, "Automation", "BetterGI.McpBridge.exe"),
+                installRootOverride: tempRoot,
+                pipeNameOverride: stalledPipe,
+                connectTimeout: TimeSpan.FromMilliseconds(300),
+                requestTimeout: TimeSpan.FromMilliseconds(200));
+
+            var status = await client.ProbeStatusAsync(cts.Token);
+            Assert.Equal(AgentConnectionStates.Unresponsive, status.State);
+            Assert.False(status.Connected);
+        }
+        finally
+        {
+            cts.Cancel();
+            await IgnoreCancellationAsync(serverStallTask);
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AgentPipeClient_ShouldHandleStatesAndCoexistWithOfficialAndDevPipes()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"bgi-coexist-{Guid.NewGuid():N}");
         var automationDir = Path.Combine(tempRoot, "Automation");
@@ -210,7 +340,7 @@ public class AgentIpcAndBridgeTests
                 Assert.Equal(AgentConnectionStates.Running, capReport.State);
                 Assert.True(capReport.Connected);
                 Assert.NotNull(capReport.Capabilities);
-                Assert.Contains(capReport.Capabilities!.SoloTasks, t => t.Id == "auto_ley_line_outcrop");
+                Assert.Contains(capReport.Capabilities!.SoloTasks, t => t.Id == "auto_ley_line_outcrop" && t.Name == "自动地脉花");
 
                 // 关闭模块化新版管道
                 modularCts.Cancel();
@@ -247,7 +377,7 @@ public class AgentIpcAndBridgeTests
     [Fact]
     public async Task PublishedMcpBridgeExe_ShouldServeLiveRunningStateOverStdioJsonRpc()
     {
-        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var repoRoot = LocateRepoRoot();
         var publishedBridge = Path.Combine(
             repoRoot,
             "BetterGenshinImpact",
@@ -258,10 +388,9 @@ public class AgentIpcAndBridgeTests
             "Automation",
             "BetterGI.McpBridge.exe");
 
-        if (!File.Exists(publishedBridge))
-        {
-            return;
-        }
+        Assert.True(
+            File.Exists(publishedBridge),
+            $"未找到已发布的单文件桥接产物：{publishedBridge}。测试前必须先生成 Automation/BetterGI.McpBridge.exe。");
 
         var installRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(publishedBridge)!, ".."));
         var modularPipe = $"BetterGI.Modular.v2.e2e-{Guid.NewGuid():N}.root";
@@ -288,7 +417,6 @@ public class AgentIpcAndBridgeTests
             StandardInputEncoding = new System.Text.UTF8Encoding(false),
             StandardOutputEncoding = new System.Text.UTF8Encoding(false)
         };
-        psi.Environment[AgentPipeClient.InstallRootEnvVar] = installRoot;
         psi.Environment[AgentPipeClient.PipeNameEnvVar] = modularPipe;
 
         using var proc = Process.Start(psi)!;
@@ -307,15 +435,23 @@ public class AgentIpcAndBridgeTests
             await proc.StandardInput.FlushAsync();
             var getInstanceLine = await proc.StandardOutput.ReadLineAsync(cts.Token);
             Assert.NotNull(getInstanceLine);
-            Assert.Contains("\\\"state\\\": \\\"running\\\"", getInstanceLine);
-            Assert.Contains("\\\"configRevision\\\": 42", getInstanceLine);
+            var instanceText = Newtonsoft.Json.Linq.JObject.Parse(getInstanceLine!)["result"]?["content"]?[0]?["text"]?.ToString();
+            Assert.False(string.IsNullOrWhiteSpace(instanceText));
+            var instanceReport = Newtonsoft.Json.JsonConvert.DeserializeObject<AgentInstanceStatusReport>(instanceText!)!;
+            Assert.Equal(AgentConnectionStates.Running, instanceReport.State);
+            Assert.True(instanceReport.Connected);
+            Assert.Equal(42, instanceReport.Instance?.ConfigRevision);
 
             await proc.StandardInput.WriteLineAsync(
                 "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_capabilities\",\"arguments\":{}}}");
             await proc.StandardInput.FlushAsync();
             var capsLine = await proc.StandardOutput.ReadLineAsync(cts.Token);
             Assert.NotNull(capsLine);
-            Assert.Contains("auto_ley_line_outcrop", capsLine);
+            var capsText = Newtonsoft.Json.Linq.JObject.Parse(capsLine!)["result"]?["content"]?[0]?["text"]?.ToString();
+            Assert.False(string.IsNullOrWhiteSpace(capsText));
+            var capsReport = Newtonsoft.Json.JsonConvert.DeserializeObject<AgentCapabilitiesReport>(capsText!)!;
+            Assert.Equal(AgentConnectionStates.Running, capsReport.State);
+            Assert.Contains(capsReport.Capabilities!.SoloTasks, t => t.Id == "auto_ley_line_outcrop" && t.Name == "自动地脉花");
 
             proc.StandardInput.Close();
             await proc.WaitForExitAsync(cts.Token);

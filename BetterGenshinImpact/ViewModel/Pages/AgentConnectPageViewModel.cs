@@ -1,0 +1,242 @@
+using System;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Service.Agent;
+using BetterGenshinImpact.Service.Instance;
+using BetterGenshinImpact.Service.Interface;
+using BetterGenshinImpact.View.Windows;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Wpf.Ui;
+using Wpf.Ui.Controls;
+
+namespace BetterGenshinImpact.ViewModel.Pages;
+
+public partial class AgentConnectPageViewModel : ViewModel
+{
+    private readonly IConfigService _configService;
+    private readonly AgentClientConfigService _clientConfigService;
+    private readonly InstanceService _instanceService;
+    private readonly ISnackbarService _snackbarService;
+
+    public AllConfig Config { get; }
+
+    [ObservableProperty]
+    private ObservableCollection<AgentClientProfile> _clientProfiles = [];
+
+    [ObservableProperty]
+    private AgentClientProfile? _selectedClientProfile;
+
+    [ObservableProperty]
+    private string _installRootPath = string.Empty;
+
+    [ObservableProperty]
+    private string _bridgeExecutablePath = string.Empty;
+
+    [ObservableProperty]
+    private string _skillsDirectoryPath = string.Empty;
+
+    [ObservableProperty]
+    private string _pipeName = string.Empty;
+
+    [ObservableProperty]
+    private string _bridgeFileStatusText = string.Empty;
+
+    [ObservableProperty]
+    private string _clientTargetStatusText = string.Empty;
+
+    [ObservableProperty]
+    private string _generatedConfigSnippet = string.Empty;
+
+    [ObservableProperty]
+    private bool _canWriteSelectedClient;
+
+    [ObservableProperty]
+    private bool _isTestingConnection;
+
+    [ObservableProperty]
+    private string _selfTestSummary = "点击右侧「测试连接」，将实际拉起随包桥接进程验证 MCP 握手与本机管道通信。";
+
+    [ObservableProperty]
+    private string _selfTestDetail = string.Empty;
+
+    public AgentConnectPageViewModel(
+        IConfigService configService,
+        AgentClientConfigService clientConfigService,
+        InstanceService instanceService,
+        ISnackbarService snackbarService)
+    {
+        _configService = configService;
+        _clientConfigService = clientConfigService;
+        _instanceService = instanceService;
+        _snackbarService = snackbarService;
+        Config = _configService.Get();
+        RefreshMetadata();
+    }
+
+    public override void OnNavigatedTo()
+    {
+        RefreshMetadata();
+    }
+
+    partial void OnSelectedClientProfileChanged(AgentClientProfile? value)
+    {
+        if (value is null)
+        {
+            GeneratedConfigSnippet = string.Empty;
+            ClientTargetStatusText = string.Empty;
+            CanWriteSelectedClient = false;
+            return;
+        }
+
+        if (!string.Equals(Config.AgentAccessConfig.SelectedClientId, value.Id, StringComparison.Ordinal))
+        {
+            Config.AgentAccessConfig.SelectedClientId = value.Id;
+        }
+
+        GeneratedConfigSnippet = _clientConfigService.GenerateSnippet(value.Id);
+        CanWriteSelectedClient = value.CanWriteDirectly;
+
+        if (!value.CanWriteDirectly)
+        {
+            ClientTargetStatusText = value.Description;
+        }
+        else
+        {
+            var detectLabel = value.IsClientDetected ? "已检测到客户端目录" : "未检测到默认目录（写入时将自动创建）";
+            var bindLabel = value.IsConfiguredForCurrentInstall ? "已指向当前安装目录" : "尚未绑定当前安装目录";
+            ClientTargetStatusText = $"{detectLabel} · {bindLabel}\n目标文件：{value.ConfigFilePath}";
+        }
+    }
+
+    [RelayCommand]
+    private void RefreshMetadata()
+    {
+        InstallRootPath = _clientConfigService.GetInstallRoot();
+        BridgeExecutablePath = _clientConfigService.GetBridgeExecutablePath();
+        SkillsDirectoryPath = _clientConfigService.GetSkillsDirectoryPath();
+        PipeName = _instanceService.Context.RootPipeName;
+
+        var bridgeExists = File.Exists(BridgeExecutablePath);
+        var skillExists = File.Exists(_clientConfigService.GetDispatchSkillFilePath());
+        BridgeFileStatusText = bridgeExists && skillExists
+            ? $"随包桥接与技能均已就绪（渠道：{BetterGiChannel.ChannelId}，进程 PID：{_instanceService.Context.ProcessId}）"
+            : $"随包组件缺失：桥接={(bridgeExists ? "已存在" : "缺失")}，技能={(skillExists ? "已存在" : "缺失")}";
+
+        var profiles = _clientConfigService.GetProfiles();
+        var desiredId = SelectedClientProfile?.Id ?? Config.AgentAccessConfig.SelectedClientId;
+
+        ClientProfiles = new ObservableCollection<AgentClientProfile>(profiles);
+        SelectedClientProfile = ClientProfiles.FirstOrDefault(p =>
+                                    string.Equals(p.Id, desiredId, StringComparison.OrdinalIgnoreCase))
+                                ?? ClientProfiles.FirstOrDefault();
+    }
+
+    [RelayCommand]
+    private void CopyConfigSnippet()
+    {
+        if (string.IsNullOrWhiteSpace(GeneratedConfigSnippet))
+        {
+            return;
+        }
+
+        Clipboard.SetDataObject(GeneratedConfigSnippet);
+        _snackbarService.Show(
+            "已复制配置片段",
+            "请粘贴到对应 AI 客户端的本机 MCP 配置中，重启或刷新客户端即可生效。",
+            ControlAppearance.Success,
+            null,
+            TimeSpan.FromSeconds(3));
+    }
+
+    [RelayCommand]
+    private async Task ApplyConfigToClientAsync()
+    {
+        if (SelectedClientProfile is null || !SelectedClientProfile.CanWriteDirectly)
+        {
+            return;
+        }
+
+        var result = _clientConfigService.WriteClientConfig(SelectedClientProfile.Id);
+        RefreshMetadata();
+
+        if (result.Success)
+        {
+            _snackbarService.Show(
+                "客户端配置已写入",
+                result.Message,
+                ControlAppearance.Success,
+                null,
+                TimeSpan.FromSeconds(4));
+        }
+        else
+        {
+            await ThemedMessageBox.ErrorAsync(result.Message);
+        }
+    }
+
+    [RelayCommand]
+    private async Task RunSelfTestAsync()
+    {
+        if (IsTestingConnection)
+        {
+            return;
+        }
+
+        try
+        {
+            IsTestingConnection = true;
+            SelfTestSummary = "正在拉起 BetterGI.McpBridge.exe 执行本机 MCP 握手与管道探测…";
+
+            var result = await _clientConfigService.RunSelfTestAsync();
+            SelfTestSummary = result.Summary;
+            SelfTestDetail = result.DetailText;
+
+            _snackbarService.Show(
+                result.Success ? "AI 连接测试通过" : "AI 连接测试未通过",
+                result.Summary,
+                result.Success ? ControlAppearance.Success : ControlAppearance.Caution,
+                null,
+                TimeSpan.FromSeconds(4));
+        }
+        finally
+        {
+            IsTestingConnection = false;
+        }
+    }
+
+    [RelayCommand]
+    private void CopySkillPath()
+    {
+        var skillPath = _clientConfigService.GetDispatchSkillFilePath();
+        Clipboard.SetDataObject(skillPath);
+        _snackbarService.Show(
+            "已复制随包技能路径",
+            skillPath,
+            ControlAppearance.Info,
+            null,
+            TimeSpan.FromSeconds(3));
+    }
+
+    [RelayCommand]
+    private async Task OpenAutomationFolderAsync()
+    {
+        var automationDir = Path.Combine(InstallRootPath, BetterGiChannel.AutomationFolderName);
+        if (!Directory.Exists(automationDir))
+        {
+            await ThemedMessageBox.WarningAsync($"目录尚未创建：{automationDir}");
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = automationDir,
+            UseShellExecute = true
+        });
+    }
+}

@@ -40,7 +40,7 @@ public partial class AllConfig : ObservableObject
     private long _configRevision = 1;
 
     /// <summary>
-    /// 持久化配置版本号（每次内存配置变更时单调递增，随防抖原子写盘落盘，供 AI 与界面做并发 CAS 校验）。
+    /// 最近一次成功生成的配置快照修订号，随快照原子写盘。
     /// 不使用 ObservableProperty，避免触发 ConfigChangeTracker 递归回调。
     /// </summary>
     public long ConfigRevision
@@ -49,10 +49,6 @@ public partial class AllConfig : ObservableObject
         set => System.Threading.Interlocked.Exchange(ref _configRevision, value < 1 ? 1 : value);
     }
 
-    internal long IncrementRevision()
-    {
-        return System.Threading.Interlocked.Increment(ref _configRevision);
-    }
     /// <summary>
     ///     窗口捕获的方式
     /// </summary>
@@ -307,6 +303,11 @@ public partial class AllConfig : ObservableObject
     /// 桌面分身配置
     /// </summary>
     public ChildSessionConfig ChildSessionConfig { get; set; } = new();
+
+    /// <summary>
+    /// 外部 AI 本机接入配置
+    /// </summary>
+    public AgentAccessConfig AgentAccessConfig { get; set; } = new();
 
     /// <summary>
     /// 任意配置项变更后的回调（由 ConfigService 设置为防抖保存）

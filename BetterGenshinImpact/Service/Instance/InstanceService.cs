@@ -11,6 +11,7 @@ using System.Windows.Interop;
 using BetterGenshinImpact.Core.Monitor;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Instance.MessageHandlers;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.ViewModel.Pages;
@@ -61,10 +62,11 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
             _relativeMouseMessageHandler.SetGameMouseModeEnabled(
                 configService.Get().ChildSessionConfig.GameMouseModeEnabled);
         }
-        var agentRequestHandler = new BetterGenshinImpact.Service.Agent.AgentRequestHandler(
+        var agentRequestHandler = new AgentRequestHandler(
             Context,
             isApplicationReady: () => Volatile.Read(ref _applicationReady),
-            getConfigRevision: () => configService.Get().ConfigRevision);
+            getConfigRevision: () => configService.Get().ConfigRevision,
+            isAgentEnabled: () => configService.Get().AgentAccessConfig.Enabled);
         _requestHandler = new InstanceRequestHandler(
             Context,
             _messageState,

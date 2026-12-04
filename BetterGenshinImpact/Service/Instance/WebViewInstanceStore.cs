@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Service.Agent;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -122,7 +123,7 @@ public sealed class WebViewInstanceStore
     public static string MutexName(string name)
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(name.Trim().ToLowerInvariant()));
-        return $"{BetterGenshinImpact.Service.Agent.BetterGiChannel.WebViewMutexPrefix}{Convert.ToHexString(bytes, 0, 8)}";
+        return $"{BetterGiChannel.WebViewMutexPrefix}{Convert.ToHexString(bytes, 0, 8)}";
     }
 
     /// <summary>

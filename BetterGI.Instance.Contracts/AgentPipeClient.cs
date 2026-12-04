@@ -143,6 +143,24 @@ public sealed class AgentPipeClient
             };
         }
 
+        if (helloResult.ErrorCode == "unresponsive")
+        {
+            return new AgentInstanceStatusReport
+            {
+                State = AgentConnectionStates.Unresponsive,
+                Connected = false,
+                BridgePath = _bridgePath,
+                InstallRoot = _installRoot,
+                UserRoot = userRoot,
+                MainExecutablePath = mainExePath,
+                InstalledVersion = installedVersion,
+                SkillsDirectory = skillsDir,
+                PipeName = _pipeName,
+                Message = helloResult.ErrorMessage
+                          ?? $"已连接到本机命名管道（{_pipeName}），但 BetterGI 模块化新版主实例在超时时间内未响应请求。"
+            };
+        }
+
         if (!isMainExePresent)
         {
             return new AgentInstanceStatusReport
@@ -218,19 +236,25 @@ public sealed class AgentPipeClient
             };
         }
 
+        var offlineState = result.ErrorCode == "unresponsive"
+            ? AgentConnectionStates.Unresponsive
+            : isMainExePresent
+                ? AgentConnectionStates.InstalledNotRunning
+                : AgentConnectionStates.NotInstalled;
+
         return new AgentCapabilitiesReport
         {
-            State = isMainExePresent
-                ? AgentConnectionStates.InstalledNotRunning
-                : AgentConnectionStates.NotInstalled,
+            State = offlineState,
             Connected = false,
             InstallRoot = _installRoot,
             SkillsDirectory = skillsDir,
             PipeName = _pipeName,
-            Message = isMainExePresent
-                ? result.ErrorMessage
-                  ?? $"BetterGI 模块化新版已安装在 {_installRoot}，但当前未运行；启动软件后可读取实时任务与配置能力清单。"
-                : $"未在预期安装目录（{_installRoot}）找到 {BetterGiChannel.MainExecutableName}。"
+            Message = offlineState == AgentConnectionStates.Unresponsive
+                ? result.ErrorMessage ?? $"已连接命名管道（{_pipeName}），但实例未在超时时间内返回能力清单。"
+                : isMainExePresent
+                    ? result.ErrorMessage
+                      ?? $"BetterGI 模块化新版已安装在 {_installRoot}，但当前未运行；启动软件后可读取实时任务与配置能力清单。"
+                    : $"未在预期安装目录（{_installRoot}）找到 {BetterGiChannel.MainExecutableName}。"
         };
     }
 
@@ -241,6 +265,7 @@ public sealed class AgentPipeClient
         where TResponse : class
     {
         var request = InstanceIpcEnvelope.Request(operation, data);
+        var connected = false;
 
         try
         {
@@ -254,6 +279,7 @@ public sealed class AgentPipeClient
             {
                 connectCts.CancelAfter(_connectTimeout);
                 await client.ConnectAsync(connectCts.Token).ConfigureAwait(false);
+                connected = true;
             }
 
             using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -291,7 +317,9 @@ public sealed class AgentPipeClient
         }
         catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
-            return (false, null, "not_running", null);
+            return connected
+                ? (false, null, "unresponsive", $"已连接到命名管道（{_pipeName}），但实例在 {_requestTimeout.TotalMilliseconds:0} ms 内未响应。")
+                : (false, null, "not_running", null);
         }
         catch (IOException)
         {

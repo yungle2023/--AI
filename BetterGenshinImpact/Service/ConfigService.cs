@@ -7,6 +7,7 @@ using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -29,6 +30,7 @@ public class ConfigService : IConfigService
     private const string ConfigRelativePath = @"User/config.json";
     private const string ConfigFileName = "config.json";
     private const string BackupFolderName = "backup";
+    private const string ConfigRevisionPropertyName = "configRevision";
 
     /// <summary>
     /// 防抖窗口：窗口内的多次改动合并为一次写盘
@@ -81,9 +83,12 @@ public class ConfigService : IConfigService
     private readonly object _scheduleLocker = new();
     private readonly Timer _saveTimer;
     private bool _saveScheduled;
+    private Task _activeScheduledSaveTask = Task.CompletedTask;
+    private bool _processExitSubscribed;
+    private int _disposedForTesting;
 
     /// <summary>
-    /// 每次保存请求 +1
+    /// 每次变更通知或开始捕获快照时推进。捕获后收到的通知仍会留下待保存状态。
     /// </summary>
     private long _changeSeq;
 
@@ -92,13 +97,31 @@ public class ConfigService : IConfigService
     /// </summary>
     private long _persistedSeq;
 
+    /// <summary>
+    /// 最近一次已冻结进快照（或初始加载基线）的 <see cref="AllConfig.ConfigRevision"/>。
+    /// 由 <see cref="_snapshotLocker"/> 保护：一旦某次改动已被捕获进快照，后续新改动即使发生在旧快照落盘前，也必须推进到新的修订号。
+    /// </summary>
+    private long _capturedRevision;
+
+    /// <summary>
+    /// 最近一次已冻结进快照（或初始加载基线）的配置正文（剥离 <c>configRevision</c> 字段后），用于精确识别内容是否相对上一份快照发生变化。
+    /// 由 <see cref="_snapshotLocker"/> 保护。
+    /// </summary>
+    private string? _lastCapturedBody;
+
     private int _snapshotFailures;
+
+    private static AllConfig? _config;
 
     /// <summary>
     /// 全局唯一的配置实例，任何线程都可以读写。
     /// 写入只会登记改动并异步落盘，序列化统一在 UI 线程进行。
     /// </summary>
-    public static AllConfig? Config { get; private set; }
+    public static AllConfig? Config
+    {
+        get => Volatile.Read(ref _config);
+        private set => Volatile.Write(ref _config, value);
+    }
 
     public ConfigService()
     {
@@ -107,7 +130,20 @@ public class ConfigService : IConfigService
 
     private void OnSaveTimerElapsed(object? state)
     {
-        _ = SaveScheduledAsync();
+        if (Volatile.Read(ref _disposedForTesting) != 0)
+        {
+            return;
+        }
+
+        lock (_scheduleLocker)
+        {
+            if (Volatile.Read(ref _disposedForTesting) != 0)
+            {
+                return;
+            }
+
+            _activeScheduledSaveTask = SaveScheduledAsync();
+        }
     }
 
     private bool HasPendingChanges => Interlocked.Read(ref _changeSeq) != Interlocked.Read(ref _persistedSeq);
@@ -116,17 +152,34 @@ public class ConfigService : IConfigService
     {
         lock (_initLocker)
         {
-            if (Config == null)
+            var existing = Config;
+            if (existing == null)
             {
                 CleanupStaleTempFiles();
-                Config = Read();
-                Config.OnAnyChangedAction = RequestSave;
-                Config.InitEvent();
-                // 覆盖 Environment.Exit 等不经过 Application.Exit 的退出路径
-                AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+                var loaded = Read();
+                loaded.OnAnyChangedAction = RequestSave;
+                loaded.InitEvent();
+                lock (_snapshotLocker)
+                {
+                    _capturedRevision = loaded.ConfigRevision;
+                    var document = SerializeConfig(loaded);
+                    document.Remove(ConfigRevisionPropertyName);
+                    _lastCapturedBody = document.ToJsonString(JsonOptions);
+                }
+
+                if (!_processExitSubscribed)
+                {
+                    // 覆盖 Environment.Exit 等不经过 Application.Exit 的退出路径
+                    AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+                    _processExitSubscribed = true;
+                }
+
+                // 在配置、变更监听与快照基线全部就绪后再对外发布静态实例
+                Config = loaded;
+                existing = loaded;
             }
 
-            return Config;
+            return existing;
         }
     }
 
@@ -140,9 +193,6 @@ public class ConfigService : IConfigService
             return;
         }
 
-        // 让本次快照成为最新版本：即使有未通知的改动（如直接修改 List），也不会被更早生成的后台快照覆盖
-        Config.IncrementRevision();
-        Interlocked.Increment(ref _changeSeq);
         SaveNow(showDialogOnError: true);
     }
 
@@ -164,7 +214,11 @@ public class ConfigService : IConfigService
     /// </summary>
     public void RequestSave()
     {
-        Config?.IncrementRevision();
+        if (Volatile.Read(ref _disposedForTesting) != 0)
+        {
+            return;
+        }
+
         Interlocked.Increment(ref _changeSeq);
         ScheduleSave();
     }
@@ -191,7 +245,6 @@ public class ConfigService : IConfigService
             }
 
             config.AutoPickConfig.MigrateLegacyConfig();
-            Config = config;
             return config;
         }
         catch (Exception e)
@@ -249,7 +302,7 @@ public class ConfigService : IConfigService
     {
         lock (_scheduleLocker)
         {
-            if (_saveScheduled)
+            if (_saveScheduled || Volatile.Read(ref _disposedForTesting) != 0)
             {
                 return;
             }
@@ -340,16 +393,88 @@ public class ConfigService : IConfigService
         WriteSnapshot(snapshot, showDialogOnError);
     }
 
+    internal ConfigSnapshot CaptureSnapshotForTesting() => CaptureSnapshotOnUiThread();
+
+    internal void WriteSnapshotForTesting(ConfigSnapshot snapshot) => WriteSnapshot(snapshot, showDialogOnError: false);
+
+    internal static void ResetStaticConfigForTesting()
+    {
+        Config = null;
+    }
+
+    internal async Task ShutdownForTestingAsync(bool resetStaticConfig = true)
+    {
+        Interlocked.Exchange(ref _disposedForTesting, 1);
+
+        Task inflight;
+        lock (_scheduleLocker)
+        {
+            _saveScheduled = false;
+            _saveTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            inflight = _activeScheduledSaveTask;
+        }
+
+        using (var waitHandle = new ManualResetEvent(false))
+        {
+            if (_saveTimer.Dispose(waitHandle))
+            {
+                waitHandle.WaitOne(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        try
+        {
+            await inflight.ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+
+        lock (_initLocker)
+        {
+            if (_processExitSubscribed)
+            {
+                AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+                _processExitSubscribed = false;
+            }
+
+            if (resetStaticConfig)
+            {
+                if (Config != null)
+                {
+                    Config.OnAnyChangedAction = null;
+                }
+
+                Config = null;
+            }
+        }
+    }
+
     private ConfigSnapshot CaptureSnapshot()
     {
         lock (_snapshotLocker)
         {
-            // 版本号必须在序列化之前读取：序列化期间发生的改动会使版本号更大，从而继续被视为未保存
-            var seq = Interlocked.Read(ref _changeSeq);
-            var json = JsonSerializer.Serialize(Config!, JsonOptions);
-            return new ConfigSnapshot(seq, json);
+            var current = Config!;
+            var seq = Interlocked.Increment(ref _changeSeq);
+            var document = SerializeConfig(current);
+            document.Remove(ConfigRevisionPropertyName);
+            var body = document.ToJsonString(JsonOptions);
+            var revision = string.Equals(body, _lastCapturedBody, StringComparison.Ordinal)
+                ? _capturedRevision
+                : checked(_capturedRevision + 1);
+
+            // 版本与正文来自同一次捕获。生成落盘 JSON 时只修改已经捕获的文档。
+            document[ConfigRevisionPropertyName] = revision;
+            var json = document.ToJsonString(JsonOptions);
+            _lastCapturedBody = body;
+            _capturedRevision = revision;
+            current.ConfigRevision = revision;
+            return new ConfigSnapshot(seq, revision, json);
         }
     }
+
+    private static JsonObject SerializeConfig(AllConfig config)
+        => JsonSerializer.SerializeToNode(config, JsonOptions)!.AsObject();
 
     /// <summary>
     /// 在 UI 线程上执行时使用：异常以返回值带回调用方，避免进入 Dispatcher 的未处理异常流程
@@ -591,8 +716,9 @@ public class ConfigService : IConfigService
     }
 
     /// <param name="Seq">生成快照时的改动版本号</param>
+    /// <param name="Revision">快照携带的持久化配置修订号</param>
     /// <param name="Json">序列化后的配置内容</param>
-    private sealed record ConfigSnapshot(long Seq, string Json);
+    internal sealed record ConfigSnapshot(long Seq, long Revision, string Json);
 
     private sealed record SnapshotResult(ConfigSnapshot? Snapshot, Exception? Error);
 }

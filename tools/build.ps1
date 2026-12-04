@@ -19,7 +19,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw '请安装 global.json 中固定的 .NET SDK' }
     dotnet build $project -c Release -p:Platform=x64
     if ($LASTEXITCODE -ne 0) { throw 'BetterGI 编译失败' }
-    dotnet publish $bridgeProject -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o $automationOutput
+    dotnet publish $bridgeProject -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=embedded -p:DebugSymbols=false -o $automationOutput
     if ($LASTEXITCODE -ne 0) { throw 'BetterGI.McpBridge 发布失败' }
     $files = foreach ($rel in 'BetterGI.exe', 'BetterGI.dll', 'Automation/BetterGI.McpBridge.exe') {
         $file = "$output/$rel"

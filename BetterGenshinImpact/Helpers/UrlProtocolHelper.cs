@@ -1,4 +1,5 @@
-﻿using Microsoft.Win32;
+﻿using BetterGenshinImpact.Service.Agent;
+using Microsoft.Win32;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -10,7 +11,7 @@ internal static partial class UrlProtocolHelper
     public const string ProtocolRootKey = @"HKEY_CLASSES_ROOT\";
     public const string ProtocolUserKey = @"HKEY_CURRENT_USER\" + ProtocolUserSubKey;
     public const string ProtocolUserSubKey = @"Software\Classes\";
-    public const string ProtocolName = BetterGenshinImpact.Service.Agent.BetterGiChannel.UrlProtocolScheme;
+    public const string ProtocolName = BetterGiChannel.UrlProtocolScheme;
 
     public static RegistryHive RegistryHive { get; set; } = RegistryHive.CurrentUser;
 

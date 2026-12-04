@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask;
@@ -69,6 +70,7 @@ public static class CapabilityCatalog
                 return new AgentSoloTaskDescriptor
                 {
                     Id = ToSnakeCase(baseStem),
+                    Name = TryReadSoloTaskName(t, baseStem),
                     TypeName = t.FullName ?? t.Name,
                     ConfigSection = configSectionSet.TryGetValue(candidateSection, out var matched) ? matched : null,
                     HasParameterlessConstructor = t.GetConstructor(Type.EmptyTypes) is not null
@@ -88,6 +90,7 @@ public static class CapabilityCatalog
                 return new AgentTriggerDescriptor
                 {
                     Id = ToSnakeCase(baseStem),
+                    Name = TryReadTriggerName(t, baseStem),
                     TypeName = t.FullName ?? t.Name,
                     ConfigSection = configSectionSet.TryGetValue(candidateSection, out var matched) ? matched : null
                 };
@@ -96,6 +99,34 @@ public static class CapabilityCatalog
             .ToArray();
 
         return new CachedCatalog(soloTasks, triggers, configSections);
+    }
+
+    private static string TryReadSoloTaskName(Type taskType, string fallback)
+    {
+        try
+        {
+            var uninitialized = (ISoloTask)RuntimeHelpers.GetUninitializedObject(taskType);
+            var name = uninitialized.Name;
+            return !string.IsNullOrWhiteSpace(name) ? name : fallback;
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+
+    private static string TryReadTriggerName(Type triggerType, string fallback)
+    {
+        try
+        {
+            var uninitialized = (ITaskTrigger)RuntimeHelpers.GetUninitializedObject(triggerType);
+            var name = uninitialized.Name;
+            return !string.IsNullOrWhiteSpace(name) ? name : fallback;
+        }
+        catch
+        {
+            return fallback;
+        }
     }
 
     private static string StripSuffix(string name, string suffix)

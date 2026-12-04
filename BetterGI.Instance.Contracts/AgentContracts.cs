@@ -24,12 +24,13 @@ public static class AgentOperations
 }
 
 /// <summary>
-/// 随包桥接观测到的本机软件三态。
+/// 随包桥接观测到的本机软件状态。
 /// </summary>
 public static class AgentConnectionStates
 {
     public const string NotInstalled = "not_installed";
     public const string InstalledNotRunning = "installed_not_running";
+    public const string Unresponsive = "unresponsive";
     public const string Running = "running";
 }
 
@@ -64,6 +65,8 @@ public sealed class AgentHelloResponse
 
     public bool Busy { get; init; }
 
+    public bool AgentEnabled { get; init; } = true;
+
     public long ConfigRevision { get; init; }
 
     public string[] SupportedOperations { get; init; } = [];
@@ -75,6 +78,8 @@ public sealed class AgentHelloResponse
 public sealed class AgentSoloTaskDescriptor
 {
     public string Id { get; init; } = string.Empty;
+
+    public string Name { get; init; } = string.Empty;
 
     public string TypeName { get; init; } = string.Empty;
 
@@ -89,6 +94,8 @@ public sealed class AgentSoloTaskDescriptor
 public sealed class AgentTriggerDescriptor
 {
     public string Id { get; init; } = string.Empty;
+
+    public string Name { get; init; } = string.Empty;
 
     public string TypeName { get; init; } = string.Empty;
 

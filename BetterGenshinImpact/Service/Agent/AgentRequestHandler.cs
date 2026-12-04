@@ -15,6 +15,7 @@ internal sealed class AgentRequestHandler
     private readonly InstanceContext _context;
     private readonly Func<bool> _isApplicationReady;
     private readonly Func<bool> _isTaskBusy;
+    private readonly Func<bool> _isAgentEnabled;
     private readonly Func<long> _getConfigRevision;
     private readonly Func<string> _getInstallRoot;
     private readonly Func<string> _getVersion;
@@ -24,6 +25,7 @@ internal sealed class AgentRequestHandler
         Func<bool> isApplicationReady,
         Func<long> getConfigRevision,
         Func<bool>? isTaskBusy = null,
+        Func<bool>? isAgentEnabled = null,
         Func<string>? getInstallRoot = null,
         Func<string>? getVersion = null)
     {
@@ -31,6 +33,7 @@ internal sealed class AgentRequestHandler
         _isApplicationReady = isApplicationReady;
         _getConfigRevision = getConfigRevision;
         _isTaskBusy = isTaskBusy ?? (() => TaskControl.TaskSemaphore.CurrentCount == 0);
+        _isAgentEnabled = isAgentEnabled ?? (() => true);
         _getInstallRoot = getInstallRoot ?? (() => Global.StartUpPath);
         _getVersion = getVersion ?? (() => Global.Version ?? "0.67.0");
     }
@@ -55,9 +58,21 @@ internal sealed class AgentRequestHandler
                 "拒绝跨 Windows Session 访问 BetterGI 控制接口。");
         }
 
+        if (request.Operation == AgentOperations.Hello)
+        {
+            return HandleHello(request);
+        }
+
+        if (!_isAgentEnabled())
+        {
+            return InstanceIpcEnvelope.Failure(
+                request,
+                "agent_disabled_by_user",
+                "玩家已在软件「连接 AI」页面暂停外部 AI 控制接入。");
+        }
+
         return request.Operation switch
         {
-            AgentOperations.Hello => HandleHello(request),
             AgentOperations.Capabilities => HandleCapabilities(request),
             _ => InstanceIpcEnvelope.Failure(
                 request,
@@ -86,6 +101,7 @@ internal sealed class AgentRequestHandler
             ApiVersion = BetterGiChannel.AgentApiVersion,
             Ready = _isApplicationReady(),
             Busy = _isTaskBusy(),
+            AgentEnabled = _isAgentEnabled(),
             ConfigRevision = _getConfigRevision(),
             SupportedOperations = AgentOperations.Phase1Supported
         };

@@ -1,6 +1,6 @@
 cd /d %~dp0
 if exist dist rd /s /q dist
-mkdir dist\BetterGI
+mkdir dist\BetterGI.Modular
 
 @echo [prepare compiler]
 for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "path=%path%;%%i\MSBuild\Current\Bin;%%i\Common7\IDE"
@@ -12,9 +12,9 @@ for /f "usebackq delims=" %%i in (`powershell -NoLogo -NoProfile -Command "%scri
 echo current version is %version%
 if "%b%"=="" ( set "b=%version%" )
 
-set "tmpfolder=%~dp0dist\BetterGI"
-set "archiveFile=BetterGI_v%b%.7z"
-set "setupFile=BetterGI_Setup_v%b%.exe"
+set "tmpfolder=%~dp0dist\BetterGI.Modular"
+set "archiveFile=BetterGI.Modular_v%b%.7z"
+set "setupFile=BetterGI.Modular_Setup_v%b%.exe"
 
 echo [build app using vs2022]
 cd /d %~dp0
