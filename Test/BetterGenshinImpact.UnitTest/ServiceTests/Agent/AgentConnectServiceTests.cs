@@ -9,6 +9,100 @@ namespace BetterGenshinImpact.UnitTest.ServiceTests.Agent;
 
 public class AgentConnectServiceTests
 {
+    [Theory]
+    [InlineData("")]
+    [InlineData("# 初始配置\n")]
+    [InlineData("[] # 空补丁\n")]
+    [InlineData("---\n- insert: [{ id: other }]\n...\n")]
+    public void DshConfig_ShouldRegisterBridgeInEmptyOrExistingPatch(string existing)
+    {
+        var bridge = @"D:\Games\玩家的新版's\Automation\BetterGI.McpBridge.exe";
+        var merged = DshConnectionConfig.Merge(existing, bridge);
+
+        Assert.True(DshConnectionConfig.IsConfigured(merged, bridge));
+        Assert.Contains("failOnStartupError: false", merged);
+        if (existing.Contains("# 空补丁"))
+        {
+            Assert.Contains("# 空补丁", merged);
+        }
+        if (existing.Contains("id: other"))
+        {
+            Assert.Contains("- insert: [{ id: other }]", merged);
+            Assert.EndsWith("...\n", merged);
+        }
+        Assert.Equal(merged, DshConnectionConfig.Merge(merged, bridge));
+    }
+
+    [Fact]
+    public void WriteDshConfig_ShouldOnlyChangeModularCommandAndKeepOriginalBackup()
+    {
+        const string original = """
+        # 已安装插件
+        - insert:
+            - id: bettergi-mcp
+              name: '@deepseek-ai/dsh-mcp-client'
+              config: { serverName: bettergi, transport: stdio, command: 'D:\BetterGI\old.exe' }
+            - id: bettergi-modular-mcp
+              name: '@deepseek-ai/dsh-mcp-client'
+              config:
+                serverName: bettergi_modular
+                transport: stdio
+                command: 'D:\Old\Automation\BetterGI.McpBridge.exe' # 保留注释
+                args: []
+                failOnStartupError: false
+        - insert:
+            - id: unrelated
+        """;
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dsh-connect-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var target = Path.Combine(tempDir, "cordis.patch.yml");
+        File.WriteAllText(target, original, Encoding.UTF8);
+        try
+        {
+            var service = new AgentClientConfigService();
+            var install = Path.Combine(tempDir, "新版's");
+            var bridge = service.GetBridgeExecutablePath(install);
+            var profile = Assert.Single(service.GetProfiles(install), p => p.Id == AgentClientConfigService.DshId);
+            Assert.EndsWith(@"\.dsh\profiles\desktop\cordis.patch.yml", profile.ConfigFilePath);
+            Assert.True(DshConnectionConfig.IsConfigured(service.GenerateSnippet(profile.Id, install), bridge));
+
+            var result = service.WriteClientConfig(profile.Id, install, target);
+            Assert.True(result.Success, result.Message);
+            var first = File.ReadAllText(target, Encoding.UTF8);
+            Assert.Equal(original.Replace(@"D:\Old\Automation\BetterGI.McpBridge.exe", bridge.Replace("'", "''")), first);
+            Assert.True(DshConnectionConfig.IsConfigured(first, bridge));
+            Assert.True(service.WriteClientConfig(profile.Id, install, target).Success);
+            Assert.Equal(first, File.ReadAllText(target, Encoding.UTF8));
+            Assert.Equal(original, File.ReadAllText(result.BackupPath!, Encoding.UTF8));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("- insert: [{ id: bettergi-modular-mcp, name: other-plugin }]\n", "不兼容")]
+    [InlineData("- defaults: &shared { serverName: bettergi_modular, transport: stdio, command: 'old.exe' }\n- insert: [{ id: bettergi-modular-mcp, name: '@deepseek-ai/dsh-mcp-client', config: *shared }]\n", "共享")]
+    public void WriteDshConfig_ShouldLeaveConflictingRegistrationUntouched(string original, string error)
+    {
+        var target = Path.GetTempFileName();
+        File.WriteAllText(target, original, Encoding.UTF8);
+        try
+        {
+            var result = new AgentClientConfigService().WriteClientConfig(AgentClientConfigService.DshId,
+                installRootOverride: @"D:\BetterGI.Modular", targetPathOverride: target);
+            Assert.False(result.Success);
+            Assert.Contains(error, result.Message);
+            Assert.Equal(original, File.ReadAllText(target, Encoding.UTF8));
+        }
+        finally
+        {
+            File.Delete(target);
+            File.Delete(target + ".bak");
+        }
+    }
+
     [Fact]
     public void MergeJsonConfig_ShouldPreserveExistingServersAndTopLevelSettings()
     {

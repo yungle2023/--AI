@@ -18,7 +18,8 @@ namespace BetterGenshinImpact.Service.Agent;
 public enum AgentClientConfigFormat
 {
     McpJson,
-    CodexToml
+    CodexToml,
+    DshYaml
 }
 
 public sealed class AgentClientProfile
@@ -83,6 +84,7 @@ public sealed class AgentClientConfigService
     public const string CursorId = "cursor";
     public const string AntigravityId = "antigravity";
     public const string CodexId = "codex";
+    public const string DshId = "dsh";
     public const string GenericJsonId = "generic_json";
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
@@ -121,6 +123,7 @@ public sealed class AgentClientConfigService
         var cursorPath = Path.Combine(userProfile, ".cursor", "mcp.json");
         var antigravityPath = Path.Combine(userProfile, ".gemini", "antigravity", "mcp_config.json");
         var codexPath = Path.Combine(userProfile, ".codex", "config.toml");
+        var dshPath = Path.Combine(userProfile, ".dsh", "profiles", "desktop", "cordis.patch.yml");
 
         return
         [
@@ -152,6 +155,13 @@ public sealed class AgentClientConfigService
                 AgentClientConfigFormat.CodexToml,
                 codexPath,
                 bridgePath),
+            BuildProfile(
+                DshId,
+                "DeepSeek Harness (DSH)",
+                "更新桌面配置中的 bettergi_modular，保留原版 BetterGI 与其他插件。写入后请重启 DSH。",
+                AgentClientConfigFormat.DshYaml,
+                dshPath,
+                bridgePath),
             new AgentClientProfile
             {
                 Id = GenericJsonId,
@@ -171,6 +181,11 @@ public sealed class AgentClientConfigService
         if (string.Equals(profileId, CodexId, StringComparison.OrdinalIgnoreCase))
         {
             return BuildCodexTomlBlock(bridgePath);
+        }
+
+        if (string.Equals(profileId, DshId, StringComparison.OrdinalIgnoreCase))
+        {
+            return DshConnectionConfig.Generate(bridgePath);
         }
 
         return MergeJsonConfig(existingJson: null, bridgePath);
@@ -396,9 +411,12 @@ public sealed class AgentClientConfigService
                 }
             }
 
-            var updatedContent = profile.Format == AgentClientConfigFormat.CodexToml
-                ? MergeCodexTomlConfig(existingContent, bridgePath)
-                : MergeJsonConfig(existingContent, bridgePath);
+            var updatedContent = profile.Format switch
+            {
+                AgentClientConfigFormat.CodexToml => MergeCodexTomlConfig(existingContent, bridgePath),
+                AgentClientConfigFormat.DshYaml => DshConnectionConfig.Merge(existingContent, bridgePath),
+                _ => MergeJsonConfig(existingContent, bridgePath)
+            };
 
             var tempPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
             File.WriteAllText(tempPath, updatedContent, Utf8NoBom);
@@ -409,7 +427,10 @@ public sealed class AgentClientConfigService
                 Success = true,
                 TargetPath = targetPath,
                 BackupPath = backupPath,
-                Message = $"已写入 {profile.DisplayName} 配置：{targetPath}。重启或刷新该 AI 客户端后即可在新对话中使用。"
+                Message = $"已写入 {profile.DisplayName} 配置：{targetPath}。"
+                          + (profile.Format == AgentClientConfigFormat.DshYaml
+                              ? "请重启 DSH 桌面应用，再打开新对话使用。"
+                              : "重启或刷新该 AI 客户端后即可在新对话中使用。")
             };
         }
         catch (Exception ex)
@@ -718,6 +739,11 @@ public sealed class AgentClientConfigService
         {
             var content = File.ReadAllText(configFilePath, Encoding.UTF8);
             var normalizedExpected = Path.GetFullPath(expectedBridgePath);
+
+            if (format == AgentClientConfigFormat.DshYaml)
+            {
+                return DshConnectionConfig.IsConfigured(content, normalizedExpected);
+            }
 
             if (format == AgentClientConfigFormat.McpJson)
             {

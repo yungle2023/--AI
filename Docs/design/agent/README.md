@@ -22,6 +22,8 @@
 
 ## 2. 传输形态与职责边界
 
+Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写入默认桌面配置 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`。首次写入注册 `bettergi_modular` 的本机 stdio 桥接，已有注册只更新该条目的启动路径。写入后重启 DSH 桌面应用，再从新对话使用。
+
 1. **AI 客户端 ↔ `BetterGI.McpBridge.exe`（MCP over stdio）**
    - 桥接工程目标框架为 `net8.0`（控制台 `Exe`、`asInvoker` 普通权限、`SelfContained=false`、`PublishSingleFile=true`、`DebugType=embedded`），与主程序共用本机已有的 `.NET 8 Desktop Runtime`，不引入 Node.js 或 `Microsoft.AspNetCore.App`（单文件产物实测约 6.2 MB，无独立 `.pdb` 文件）。
    - 自身路径通过 `Environment.ProcessPath` 解析；部署在 `<InstallRoot>\Automation\BetterGI.McpBridge.exe` 时，其父目录即为 `<InstallRoot>`。
