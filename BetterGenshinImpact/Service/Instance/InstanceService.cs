@@ -13,7 +13,6 @@ using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Instance.MessageHandlers;
-using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -46,7 +45,7 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
         InstanceBootstrap bootstrap,
         IServiceProvider serviceProvider,
         RawInputMonitor rawInputMonitor,
-        IConfigService configService,
+        ConfigService configService,
         ILogger<InstanceService> logger)
     {
         _bootstrap = bootstrap;
@@ -66,7 +65,8 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
             Context,
             isApplicationReady: () => Volatile.Read(ref _applicationReady),
             getConfigRevision: () => configService.Get().ConfigRevision,
-            isAgentEnabled: () => configService.Get().AgentAccessConfig.Enabled);
+            isAgentEnabled: () => configService.Get().AgentAccessConfig.Enabled,
+            configService: configService);
         _requestHandler = new InstanceRequestHandler(
             Context,
             _messageState,

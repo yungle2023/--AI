@@ -198,7 +198,7 @@ public class AgentConnectServiceTests
     }
 
     [Fact]
-    public void AgentRequestHandler_WhenDisabledByUser_ShouldStillIdentifyViaHelloButBlockCapabilities()
+    public async Task AgentRequestHandler_WhenDisabledByUser_ShouldStillIdentifyViaHelloButBlockCapabilities()
     {
         var currentSession = Process.GetCurrentProcess().SessionId;
         var context = new InstanceContext(BetterGiInstanceType.Primary, "BetterGI.Modular.Test.Toggle", currentSession);
@@ -210,35 +210,25 @@ public class AgentConnectServiceTests
             isTaskBusy: () => false,
             isAgentEnabled: () => enabled);
 
-        var helloResp = handler.Handle(currentSession, InstanceIpcEnvelope.Request(AgentOperations.Hello));
+        var helloResp = await handler.HandleAsync(currentSession, InstanceIpcEnvelope.Request(AgentOperations.Hello));
         Assert.Equal(true, helloResp.Success);
         var hello = helloResp.Data!.ToObject<AgentHelloResponse>(InstanceIpcProtocol.Serializer)!;
         Assert.False(hello.AgentEnabled);
         Assert.Equal("modular", hello.Channel);
 
-        var blockedCaps = handler.Handle(currentSession, InstanceIpcEnvelope.Request(AgentOperations.Capabilities));
+        var blockedCaps = await handler.HandleAsync(currentSession, InstanceIpcEnvelope.Request(AgentOperations.Capabilities));
         Assert.Equal(false, blockedCaps.Success);
         Assert.Equal("agent_disabled_by_user", blockedCaps.ErrorCode);
 
         enabled = true;
-        var allowedCaps = handler.Handle(currentSession, InstanceIpcEnvelope.Request(AgentOperations.Capabilities));
+        var allowedCaps = await handler.HandleAsync(currentSession, InstanceIpcEnvelope.Request(AgentOperations.Capabilities));
         Assert.Equal(true, allowedCaps.Success);
     }
 
     [Fact]
     public async Task SelfTest_WhenHelloSucceedsButCapabilitiesFails_ShouldReturnFalseWithFailureReason()
     {
-        var repoRoot = AgentIpcAndBridgeTests.LocateRepoRoot();
-        var builtBridge = Path.Combine(
-            repoRoot,
-            "BetterGenshinImpact",
-            "bin",
-            "x64",
-            "Release",
-            "net8.0-windows10.0.22621.0",
-            "Automation",
-            "BetterGI.McpBridge.exe");
-        Assert.True(File.Exists(builtBridge));
+        var builtBridge = AgentIpcAndBridgeTests.RequirePublishedBridge();
 
         var installRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(builtBridge)!, ".."));
         var testPipe = $"BetterGI.Modular.v2.capfail-{Guid.NewGuid():N}.root";
@@ -313,27 +303,14 @@ public class AgentConnectServiceTests
     [Fact]
     public async Task CleanStandaloneInstallDirectoryWithSpacesAndChinese_ShouldPassFullSelfTest()
     {
-        var repoRoot = AgentIpcAndBridgeTests.LocateRepoRoot();
-        var builtBridge = Path.Combine(
-            repoRoot,
-            "BetterGenshinImpact",
-            "bin",
-            "x64",
-            "Release",
-            "net8.0-windows10.0.22621.0",
-            "Automation",
-            "BetterGI.McpBridge.exe");
+        var builtBridge = AgentIpcAndBridgeTests.RequirePublishedBridge();
         var builtSkill = Path.Combine(
-            repoRoot,
-            "BetterGenshinImpact",
+            AppContext.BaseDirectory,
             "Automation",
             "skills",
             "bettergi-dispatch",
             "SKILL.md");
 
-        Assert.True(
-            File.Exists(builtBridge),
-            $"未找到已发布的单文件桥接产物：{builtBridge}。测试前必须先运行 tools/build.ps1。");
         Assert.True(File.Exists(builtSkill), $"未找到随包技能文件：{builtSkill}");
 
         // 在仓库外创建带空格和中文名的干净模拟安装目录，不传 BETTERGI_MODULAR_ROOT，验证桥接纯靠自身路径自定位
@@ -378,7 +355,7 @@ public class AgentConnectServiceTests
                 }
 
                 var req = InstanceIpcProtocol.ReadJson(frame.Value);
-                var resp = handler.Handle(currentSession, req);
+                var resp = await handler.HandleAsync(currentSession, req, cts.Token);
                 await InstanceIpcProtocol.WriteJsonAsync(server, resp, cts.Token);
             }
         }, cts.Token);

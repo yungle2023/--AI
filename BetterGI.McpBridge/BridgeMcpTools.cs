@@ -1,10 +1,12 @@
 using System.ComponentModel;
 using System.Runtime.Versioning;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Service.Agent;
 using ModelContextProtocol.Server;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace BetterGI.McpBridge;
 
@@ -37,6 +39,44 @@ public sealed class BridgeMcpTools
     {
         var report = await _pipeClient.GetCapabilitiesAsync(cancellationToken).ConfigureAwait(false);
         return JsonConvert.SerializeObject(report, InstanceJsonSettings.IndentedCamelCase);
+    }
+
+    [McpServerTool(Name = "get_setting", ReadOnly = true)]
+    [Description("读取 BetterGI 白名单设置的当前值和快照修订号。")]
+    public Task<string> GetSettingAsync(
+        [Description("设置键，例如 autoPickConfig.enabled 或 autoSkipConfig.enabled。")] string key,
+        CancellationToken cancellationToken)
+        => SendSettingAsync(AgentOperations.GetSetting, new { key, installRoot = _pipeClient.InstallRoot }, cancellationToken);
+
+    [McpServerTool(Name = "set_setting")]
+    [Description("保存 BetterGI 白名单布尔设置。必须传入 get_setting 返回的 currentRevision。")]
+    public Task<string> SetSettingAsync(
+        [Description("要修改的白名单设置键。")] string key,
+        [Description("JSON 布尔值。")] JsonElement value,
+        [Description("get_setting 返回的 currentRevision。")] long expectedRevision,
+        CancellationToken cancellationToken)
+        => SendSettingAsync(AgentOperations.SetSetting, new
+        {
+            key,
+            value = JToken.Parse(value.GetRawText()),
+            expectedRevision,
+            installRoot = _pipeClient.InstallRoot
+        }, cancellationToken);
+
+    private async Task<string> SendSettingAsync(string operation, object request, CancellationToken cancellationToken)
+    {
+        var result = await _pipeClient.TrySendAsync<AgentSettingValue>(operation, request, cancellationToken)
+            .ConfigureAwait(false);
+        return JsonConvert.SerializeObject(new
+        {
+            result.Success,
+            Key = result.Payload?.Key,
+            Value = result.Payload?.Value,
+            CurrentRevision = result.Payload?.CurrentRevision,
+            Saved = result.Payload?.Saved,
+            result.ErrorCode,
+            result.ErrorMessage
+        }, InstanceJsonSettings.IndentedCamelCase);
     }
 }
 

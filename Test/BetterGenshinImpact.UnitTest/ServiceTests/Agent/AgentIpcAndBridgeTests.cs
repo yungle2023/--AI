@@ -11,20 +11,11 @@ namespace BetterGenshinImpact.UnitTest.ServiceTests.Agent;
 
 public class AgentIpcAndBridgeTests
 {
-    internal static string LocateRepoRoot()
+    internal static string RequirePublishedBridge()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "BetterGenshinImpact.sln")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"无法从 {AppContext.BaseDirectory} 向上定位包含 BetterGenshinImpact.sln 的仓库根目录。");
+        var path = Path.Combine(AppContext.BaseDirectory, "Automation", "BetterGI.McpBridge.exe");
+        Assert.True(File.Exists(path), $"测试输出缺少随包单文件桥接：{path}。请先构建测试项目（不要使用 --no-build）。");
+        return path;
     }
 
     [Fact]
@@ -115,7 +106,7 @@ public class AgentIpcAndBridgeTests
     }
 
     [Fact]
-    public void AgentRequestHandler_ShouldEnforcePrimaryAndSameSession()
+    public async Task AgentRequestHandler_ShouldEnforcePrimaryAndSameSession()
     {
         var currentSession = Process.GetCurrentProcess().SessionId;
 
@@ -130,7 +121,7 @@ public class AgentIpcAndBridgeTests
             getConfigRevision: () => 5,
             isTaskBusy: () => false);
 
-        var nonPrimaryResp = webViewHandler.Handle(
+        var nonPrimaryResp = await webViewHandler.HandleAsync(
             currentSession,
             InstanceIpcEnvelope.Request(AgentOperations.Hello));
         Assert.Equal(false, nonPrimaryResp.Success);
@@ -146,13 +137,13 @@ public class AgentIpcAndBridgeTests
             getConfigRevision: () => 7,
             isTaskBusy: () => false);
 
-        var crossSessionResp = primaryHandler.Handle(
+        var crossSessionResp = await primaryHandler.HandleAsync(
             currentSession + 1,
             InstanceIpcEnvelope.Request(AgentOperations.Hello));
         Assert.Equal(false, crossSessionResp.Success);
         Assert.Equal("cross_session_denied", crossSessionResp.ErrorCode);
 
-        var okResp = primaryHandler.Handle(
+        var okResp = await primaryHandler.HandleAsync(
             currentSession,
             InstanceIpcEnvelope.Request(AgentOperations.Hello));
         Assert.Equal(true, okResp.Success);
@@ -377,20 +368,7 @@ public class AgentIpcAndBridgeTests
     [Fact]
     public async Task PublishedMcpBridgeExe_ShouldServeLiveRunningStateOverStdioJsonRpc()
     {
-        var repoRoot = LocateRepoRoot();
-        var publishedBridge = Path.Combine(
-            repoRoot,
-            "BetterGenshinImpact",
-            "bin",
-            "x64",
-            "Release",
-            "net8.0-windows10.0.22621.0",
-            "Automation",
-            "BetterGI.McpBridge.exe");
-
-        Assert.True(
-            File.Exists(publishedBridge),
-            $"未找到已发布的单文件桥接产物：{publishedBridge}。测试前必须先生成 Automation/BetterGI.McpBridge.exe。");
+        var publishedBridge = RequirePublishedBridge();
 
         var installRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(publishedBridge)!, ".."));
         var modularPipe = $"BetterGI.Modular.v2.e2e-{Guid.NewGuid():N}.root";
@@ -468,7 +446,7 @@ public class AgentIpcAndBridgeTests
         }
     }
 
-    private static async Task RunModularPipeLoopAsync(
+    internal static async Task RunModularPipeLoopAsync(
         string pipeName,
         AgentRequestHandler handler,
         int sessionId,
@@ -490,7 +468,7 @@ public class AgentIpcAndBridgeTests
             }
 
             var req = InstanceIpcProtocol.ReadJson(frame.Value);
-            var resp = handler.Handle(sessionId, req);
+            var resp = await handler.HandleAsync(sessionId, req, cancellationToken);
             await InstanceIpcProtocol.WriteJsonAsync(server, resp, cancellationToken);
         }
     }

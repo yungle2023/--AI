@@ -70,6 +70,7 @@ public partial class App : Application
             {
                 // 提前初始化配置
                 var configService = new ConfigService();
+                services.AddSingleton(configService);
                 services.AddSingleton<IConfigService>(sp => configService);
                 var all = configService.Get();
 

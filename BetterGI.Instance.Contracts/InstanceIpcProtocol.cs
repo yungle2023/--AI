@@ -68,7 +68,8 @@ public sealed class InstanceIpcEnvelope
     public static InstanceIpcEnvelope Failure(
         InstanceIpcEnvelope request,
         string errorCode,
-        string errorMessage)
+        string errorMessage,
+        object? data = null)
     {
         return new InstanceIpcEnvelope
         {
@@ -76,7 +77,8 @@ public sealed class InstanceIpcEnvelope
             Operation = InstanceOperations.Response,
             Success = false,
             ErrorCode = errorCode,
-            ErrorMessage = errorMessage
+            ErrorMessage = errorMessage,
+            Data = data is null ? null : JObject.FromObject(data, InstanceIpcProtocol.Serializer)
         };
     }
 }

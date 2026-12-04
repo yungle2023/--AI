@@ -25,10 +25,20 @@
 
     <ItemGroup>
         <ProjectReference Include="..\..\BetterGenshinImpact\BetterGenshinImpact.csproj"/>
+        <ProjectReference Include="..\..\BetterGI.McpBridge\BetterGI.McpBridge.csproj"
+                          ReferenceOutputAssembly="false" />
     </ItemGroup>
 
     <ItemGroup>
       <Folder Include="Assets\AutoFight\" />
     </ItemGroup>
+
+    <Target Name="PublishAgentBridgeForTests" AfterTargets="Build"
+            Condition="'$(DesignTimeBuild)' != 'true'">
+        <MSBuild Projects="..\..\BetterGI.McpBridge\BetterGI.McpBridge.csproj"
+                 Targets="Publish"
+                 RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained;OutDir;OutputPath"
+                 Properties="Configuration=$(Configuration);Platform=x64;PublishDir=$(TargetDir)Automation\" />
+    </Target>
 
 </Project>

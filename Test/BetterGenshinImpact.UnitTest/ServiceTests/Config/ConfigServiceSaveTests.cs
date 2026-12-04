@@ -1,12 +1,19 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Threading;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service;
+using BetterGenshinImpact.Service.Agent;
+using BetterGenshinImpact.Service.Instance;
+using BetterGenshinImpact.UnitTest.ServiceTests.Agent;
+using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests.Config;
 
@@ -208,6 +215,254 @@ public sealed class ConfigServiceSaveTests : IAsyncLifetime
         using var saved = JsonDocument.Parse(File.ReadAllText(configPath));
         Assert.Equal(expected, saved.RootElement.GetProperty("autoPickConfig").GetProperty("enabled").GetBoolean());
     }
+
+    [Fact]
+    public async Task ScheduledSave_PersistsPlayerChangeWithoutExplicitSave()
+    {
+        var expected = !_config.AutoPickConfig.Enabled;
+        _config.AutoPickConfig.Enabled = expected;
+        var configPath = Path.Combine(_tempRoot, "User", "config.json");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!File.Exists(configPath))
+        {
+            await Task.Delay(25, timeout.Token);
+        }
+
+        using var saved = JsonDocument.Parse(File.ReadAllText(configPath));
+        Assert.Equal(expected, saved.RootElement.GetProperty("autoPickConfig").GetProperty("enabled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AgentSettings_UseNormalizedRootAndRejectOtherInstallations()
+    {
+        var handler = CreateAgentHandler();
+        var session = Process.GetCurrentProcess().SessionId;
+        var hello = await handler.HandleAsync(session, InstanceIpcEnvelope.Request(AgentOperations.Hello));
+        Assert.Equal(_tempRoot, hello.Data!.Value<string>("installRoot"));
+        var wrongRoot = await handler.HandleAsync(session, InstanceIpcEnvelope.Request(AgentOperations.GetSetting,
+            new { key = "autoPickConfig.enabled", installRoot = Path.Combine(_tempRoot, "other") }));
+        Assert.Equal("install_root_mismatch", wrongRoot.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData("notificationConfig.enabled", true, "unknown_setting")]
+    [InlineData("autoPickConfig.enabled", "false", "invalid_value")]
+    [InlineData("autoSkipConfig.enabled", 1, "invalid_value")]
+    public async Task AgentSet_RejectsUnknownSettingsAndNonBooleanValues(string key, object value, string error)
+    {
+        var handler = CreateAgentHandler();
+        var response = await SetAsync(handler, key, value, _config.ConfigRevision);
+        Assert.Equal(false, response.Success);
+        Assert.Equal(error, response.ErrorCode);
+        Assert.False(File.Exists(Path.Combine(_tempRoot, "User", "config.json")));
+    }
+
+    [Theory]
+    [InlineData("autoPickConfig.enabled")]
+    [InlineData("autoSkipConfig.enabled")]
+    public async Task AgentSettings_KeepUiChangeOnConflictAndPersistSuccessfulWrite(string key)
+    {
+        var handler = CreateAgentHandler();
+        var before = ReadSetting(await GetAsync(handler, key));
+        var isAutoPick = key == "autoPickConfig.enabled";
+        var changed = !before.Value;
+        if (isAutoPick)
+        {
+            _config.AutoPickConfig.Enabled = changed;
+        }
+        else
+        {
+            _config.AutoSkipConfig.Enabled = changed;
+        }
+
+        var stale = await SetAsync(handler, key, before.Value, before.CurrentRevision);
+        Assert.Equal(false, stale.Success);
+        Assert.Equal("revision_conflict", stale.ErrorCode);
+        var current = ReadSetting(stale);
+        Assert.Equal(changed, current.Value);
+        Assert.Equal(before.CurrentRevision + 1, current.CurrentRevision);
+
+        var savedResponse = await SetAsync(handler, key, before.Value, current.CurrentRevision);
+        Assert.Equal(true, savedResponse.Success);
+        var saved = ReadSetting(savedResponse);
+        Assert.True(saved.Saved);
+        Assert.Equal(before.Value, saved.Value);
+        Assert.Equal(current.CurrentRevision + 1, saved.CurrentRevision);
+        Assert.Equal(before.Value, isAutoPick ? _config.AutoPickConfig.Enabled : _config.AutoSkipConfig.Enabled);
+        var repeated = ReadSetting(await SetAsync(handler, key, before.Value, saved.CurrentRevision));
+        Assert.True(repeated.Saved);
+        Assert.Equal(saved.CurrentRevision, repeated.CurrentRevision);
+
+        await _service.ShutdownForTestingAsync();
+        _service = new ConfigService();
+        _config = _service.Get();
+        var restarted = ReadSetting(await GetAsync(CreateAgentHandler(), key));
+        Assert.Equal(saved.Value, restarted.Value);
+        Assert.Equal(saved.CurrentRevision, restarted.CurrentRevision);
+    }
+
+    [Fact]
+    public async Task AgentSet_WhenFileIsLocked_LeavesValueUnchangedAndDoesNotReuseRevision()
+    {
+        const string key = "autoPickConfig.enabled";
+        var handler = CreateAgentHandler();
+        _service.Save();
+        var before = ReadSetting(await GetAsync(handler, key));
+        await using (File.Open(Path.Combine(_tempRoot, "User", "config.json"), FileMode.Open,
+                         FileAccess.Read, FileShare.Read))
+        {
+            var response = await SetAsync(handler, key, !before.Value, before.CurrentRevision);
+            Assert.Equal("save_failed", response.ErrorCode);
+            var failed = ReadSetting(response);
+            Assert.False(failed.Saved);
+            Assert.Equal(before.Value, failed.Value);
+            Assert.Equal(before.CurrentRevision + 1, failed.CurrentRevision);
+            Assert.Equal(before.Value, _config.AutoPickConfig.Enabled);
+            Assert.Equal(before.CurrentRevision, _service.Read().ConfigRevision);
+        }
+
+        var afterFailure = ReadSetting(await GetAsync(handler, key));
+        var saved = ReadSetting(await SetAsync(handler, key, !before.Value, afterFailure.CurrentRevision));
+        Assert.True(saved.Saved);
+        Assert.Equal(afterFailure.CurrentRevision + 1, saved.CurrentRevision);
+    }
+
+    [Fact]
+    public async Task AgentSet_WhenUiQueueTimesOut_DoesNotApplyAfterUiResumes()
+    {
+        using var resumeUi = new ManualResetEventSlim();
+        var dispatcherReady = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var uiThread = new Thread(() =>
+        {
+            dispatcherReady.SetResult(Dispatcher.CurrentDispatcher);
+            resumeUi.Wait();
+            Dispatcher.Run();
+        }) { IsBackground = true };
+        uiThread.SetApartmentState(ApartmentState.STA);
+        uiThread.Start();
+        var dispatcher = await dispatcherReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            const string key = "autoPickConfig.enabled";
+            var handler = CreateAgentHandler(dispatcher: dispatcher);
+            var before = _config.AutoPickConfig.Enabled;
+            var revision = _config.ConfigRevision;
+            var response = await SetAsync(handler, key, !before, revision);
+            Assert.Equal("ui_timeout", response.ErrorCode);
+
+            resumeUi.Set();
+            var readBack = ReadSetting(await GetAsync(handler, key));
+            Assert.Equal(before, readBack.Value);
+            Assert.Equal(revision, readBack.CurrentRevision);
+        }
+        finally
+        {
+            resumeUi.Set();
+            dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+            Assert.True(uiThread.Join(TimeSpan.FromSeconds(5)));
+        }
+    }
+
+    [Fact]
+    public async Task PublishedBridge_ForwardsSettingValueAndConflictPayload()
+    {
+        const string key = "autoPickConfig.enabled";
+        var session = Process.GetCurrentProcess().SessionId;
+        var pipeName = $"BetterGI.Modular.v2.settings-{Guid.NewGuid():N}.root";
+        var handler = CreateAgentHandler(pipeName);
+        var bridge = AgentIpcAndBridgeTests.RequirePublishedBridge();
+        var info = new ProcessStartInfo(bridge)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true
+        };
+        info.Environment[AgentPipeClient.PipeNameEnvVar] = pipeName;
+        info.Environment[AgentPipeClient.InstallRootEnvVar] = _tempRoot;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var server = AgentIpcAndBridgeTests.RunModularPipeLoopAsync(pipeName, handler, session, timeout.Token);
+        using var process = Process.Start(info)!;
+        try
+        {
+            var nextId = 0;
+            async Task<JObject> CallAsync(string method, object parameters)
+            {
+                var id = ++nextId;
+                await process.StandardInput.WriteLineAsync(System.Text.Json.JsonSerializer.Serialize(
+                    new { jsonrpc = "2.0", id, method, @params = parameters }));
+                while (await process.StandardOutput.ReadLineAsync(timeout.Token) is { } line)
+                {
+                    var response = JObject.Parse(line);
+                    if (response.Value<int?>("id") == id)
+                    {
+                        return Assert.IsType<JObject>(response["result"]);
+                    }
+                }
+
+                throw new EndOfStreamException("Bridge closed before replying.");
+            }
+
+            async Task<JObject> ToolAsync(string name, object arguments)
+            {
+                var result = await CallAsync("tools/call", new { name, arguments });
+                return JObject.Parse(result["content"]![0]!.Value<string>("text")!);
+            }
+
+            await CallAsync("initialize", new
+            {
+                protocolVersion = "2024-11-05",
+                capabilities = new { },
+                clientInfo = new { name = "agent-settings-test", version = "1.0" }
+            });
+            await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            var before = await ToolAsync("get_setting", new { key });
+            Assert.Null(before.Property("saved"));
+            var value = !before.Value<bool>("value");
+            var expectedRevision = before.Value<long>("currentRevision");
+            var saved = await ToolAsync("set_setting", new { key, value, expectedRevision });
+            Assert.True(saved.Value<bool>("saved"));
+            Assert.Equal(value, saved.Value<bool>("value"));
+            var stale = await ToolAsync("set_setting", new { key, value = !value, expectedRevision });
+            Assert.Equal("revision_conflict", stale.Value<string>("errorCode"));
+            Assert.Equal(value, stale.Value<bool>("value"));
+            Assert.Equal(saved.Value<long>("currentRevision"), stale.Value<long>("currentRevision"));
+            var invalid = await ToolAsync("set_setting", new { key, value = "true", expectedRevision });
+            Assert.Equal("invalid_value", invalid.Value<string>("errorCode"));
+        }
+        finally
+        {
+            process.StandardInput.Close();
+            if (!process.WaitForExit(2000))
+            {
+                process.Kill();
+            }
+
+            timeout.Cancel();
+            try
+            {
+                await server;
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+            }
+        }
+    }
+
+    private AgentRequestHandler CreateAgentHandler(string pipeName = "bettergi-setting-test", Dispatcher? dispatcher = null)
+        => new(new InstanceContext(BetterGiInstanceType.Primary, pipeName, Process.GetCurrentProcess().SessionId),
+            isApplicationReady: () => true, getConfigRevision: () => _config.ConfigRevision, isTaskBusy: () => false,
+            getInstallRoot: () => _tempRoot + Path.DirectorySeparatorChar, configService: _service, dispatcher: dispatcher);
+
+    private Task<InstanceIpcEnvelope> GetAsync(AgentRequestHandler handler, string key)
+        => handler.HandleAsync(Process.GetCurrentProcess().SessionId,
+            InstanceIpcEnvelope.Request(AgentOperations.GetSetting, new { key, installRoot = _tempRoot }));
+
+    private Task<InstanceIpcEnvelope> SetAsync(AgentRequestHandler handler, string key, object value, long expectedRevision)
+        => handler.HandleAsync(Process.GetCurrentProcess().SessionId,
+            InstanceIpcEnvelope.Request(AgentOperations.SetSetting, new { key, value, expectedRevision, installRoot = _tempRoot }));
+
+    private static AgentSettingValue ReadSetting(InstanceIpcEnvelope response)
+        => response.Data!.ToObject<AgentSettingValue>(InstanceIpcProtocol.Serializer)!;
 
     private sealed class ObservedConditions : ObservableCollection<Condition>, IEnumerable<Condition>
     {

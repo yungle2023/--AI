@@ -27,7 +27,7 @@ public static class CapabilityCatalog
             Channel = BetterGiChannel.ChannelId,
             ApiVersion = BetterGiChannel.AgentApiVersion,
             ConfigRevision = configRevision,
-            Operations = AgentOperations.Phase1Supported,
+            Operations = AgentOperations.Supported,
             SoloTasks = catalog.SoloTasks,
             RealtimeTriggers = catalog.RealtimeTriggers,
             ConfigSections = catalog.ConfigSections,

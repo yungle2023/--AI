@@ -16,12 +16,16 @@ public static class AgentOperations
     public const string GetRun = "agent.getRun";
     public const string StopRun = "agent.stopRun";
 
-    public static readonly string[] Phase1Supported =
+    public static readonly string[] Supported =
     [
         Hello,
-        Capabilities
+        Capabilities,
+        GetSetting,
+        SetSetting
     ];
 }
+
+public sealed record AgentSettingValue(string Key, bool Value, long CurrentRevision, bool? Saved = null);
 
 /// <summary>
 /// 随包桥接观测到的本机软件状态。

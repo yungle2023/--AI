@@ -142,7 +142,11 @@ public class ConfigService : IConfigService
                 return;
             }
 
-            _activeScheduledSaveTask = SaveScheduledAsync();
+            _saveScheduled = false;
+            // 排队时只持有调度锁。保存任务捕获快照时可能与 UI 设置提交互相等待。
+            _activeScheduledSaveTask = _activeScheduledSaveTask.ContinueWith(
+                _ => SaveScheduledAsync(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
+                .Unwrap();
         }
     }
 
@@ -317,11 +321,6 @@ public class ConfigService : IConfigService
     /// </summary>
     private async Task SaveScheduledAsync()
     {
-        lock (_scheduleLocker)
-        {
-            _saveScheduled = false;
-        }
-
         try
         {
             if (Config == null || !HasPendingChanges)
@@ -450,12 +449,63 @@ public class ConfigService : IConfigService
         }
     }
 
-    private ConfigSnapshot CaptureSnapshot()
+    internal (bool Value, long Revision) ReadAgentBoolean(string section)
+    {
+        var snapshot = CaptureSnapshot(forSave: false);
+        var document = JsonNode.Parse(snapshot.Json)!.AsObject();
+        return (document[section]!["enabled"]!.GetValue<bool>(), snapshot.Revision);
+    }
+
+    internal (bool Value, long Revision, string? ErrorCode) SaveAgentBoolean(
+        string section, bool value, long expectedRevision, Action<AllConfig, bool> apply)
+    {
+        // 由 Dispatcher 调用。阻止后台捕获在磁盘提交与界面更新之间取得旧值。
+        lock (_snapshotLocker)
+        {
+            var liveConfig = Config!;
+            var current = CaptureSnapshot();
+            var document = JsonNode.Parse(current.Json)!.AsObject();
+            var setting = document[section]!.AsObject();
+            var previous = setting["enabled"]!.GetValue<bool>();
+            if (current.Revision != expectedRevision)
+            {
+                return (previous, current.Revision, "revision_conflict");
+            }
+
+            if (previous == value)
+            {
+                var saved = WriteSnapshot(current, showDialogOnError: false);
+                return (previous, current.Revision, saved ? null : "save_failed");
+            }
+
+            // 先写候选快照，成功后才通过原属性通知界面。失败时保留旧值和已分配的修订号。
+            var revision = checked(current.Revision + 1);
+            setting["enabled"] = value;
+            document.Remove(ConfigRevisionPropertyName);
+            var body = document.ToJsonString(JsonOptions);
+            document[ConfigRevisionPropertyName] = revision;
+            var staged = new ConfigSnapshot(current.Seq, revision, document.ToJsonString(JsonOptions));
+            var committed = WriteSnapshot(staged, showDialogOnError: false);
+
+            _capturedRevision = revision;
+            liveConfig.ConfigRevision = revision;
+            if (!committed)
+            {
+                return (previous, revision, "save_failed");
+            }
+
+            _lastCapturedBody = body;
+            apply(liveConfig, value);
+            return (value, revision, null);
+        }
+    }
+
+    private ConfigSnapshot CaptureSnapshot(bool forSave = true)
     {
         lock (_snapshotLocker)
         {
             var current = Config!;
-            var seq = Interlocked.Increment(ref _changeSeq);
+            var seq = forSave ? Interlocked.Increment(ref _changeSeq) : Interlocked.Read(ref _changeSeq);
             var document = SerializeConfig(current);
             document.Remove(ConfigRevisionPropertyName);
             var body = document.ToJsonString(JsonOptions);
@@ -557,20 +607,21 @@ public class ConfigService : IConfigService
         }
     }
 
-    private void WriteSnapshot(ConfigSnapshot snapshot, bool showDialogOnError)
+    private bool WriteSnapshot(ConfigSnapshot snapshot, bool showDialogOnError)
     {
         lock (_fileLocker)
         {
             if (snapshot.Seq <= Interlocked.Read(ref _persistedSeq))
             {
                 // 更新的快照已经落盘
-                return;
+                return false;
             }
 
             try
             {
                 WriteJsonAtomically(snapshot.Json);
                 Interlocked.Exchange(ref _persistedSeq, snapshot.Seq);
+                return true;
             }
             catch (Exception e)
             {
@@ -582,6 +633,7 @@ public class ConfigService : IConfigService
                 {
                     ShowConfigExceptionDialog("写入", e);
                 }
+                return false;
             }
         }
     }

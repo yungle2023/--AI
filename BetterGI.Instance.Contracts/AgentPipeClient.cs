@@ -44,9 +44,9 @@ public sealed class AgentPipeClient
             ? installRootOverride
             : Environment.GetEnvironmentVariable(InstallRootEnvVar);
 
-        _installRoot = !string.IsNullOrWhiteSpace(resolvedRoot)
+        _installRoot = Path.TrimEndingDirectorySeparator(!string.IsNullOrWhiteSpace(resolvedRoot)
             ? Path.GetFullPath(resolvedRoot)
-            : ResolveInstallRootFromBridgePath(_bridgePath);
+            : ResolveInstallRootFromBridgePath(_bridgePath));
 
         var resolvedPipe = !string.IsNullOrWhiteSpace(pipeNameOverride)
             ? pipeNameOverride
@@ -302,7 +302,7 @@ public sealed class AgentPipeClient
             {
                 return (
                     false,
-                    null,
+                    response.Data?.ToObject<TResponse>(InstanceIpcProtocol.Serializer),
                     response.ErrorCode ?? "remote_error",
                     response.ErrorMessage ?? "BetterGI 拒绝了请求。");
             }

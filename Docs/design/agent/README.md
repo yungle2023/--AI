@@ -39,19 +39,22 @@
 2. 新增 `agent.*` 操作或在响应 DTO 中新增可选字段，**不升** `apiVersion`；
 3. 修改或移除既有字段语义、改变既有操作契约时，才递增 `apiVersion`。
 
-### P1 已实现操作
+### 已实现操作
 - `agent.hello`：返回渠道标识、安装目录、用户目录、产品版本、PID、Session、管道名、启动时间、`apiVersion`、`ready`、`busy`、`configRevision` 及支持的操作列表。
 - `agent.capabilities`：动态从程序集 `ISoloTask`、`ITaskTrigger` 与 `AllConfig` 配置节生成能力清单（不手写硬编码列表）。
+- `agent.getSetting` 和 `agent.setSetting` 分别通过 MCP 工具 `get_setting` 和 `set_setting` 提供。
 
 ### 后续阶段预留操作
-- `agent.getSetting` / `agent.setSetting`（携带持久化 `expectedRevision` 做并发 CAS 校验）
 - `agent.submitRun` / `agent.getRun` / `agent.stopRun`
 
 ## 4. `configRevision` 语义
 
 - `agent.hello` 返回最近一次成功捕获的内存快照修订号。尚未捕获的编辑没有进入该快照。快照生成后、写盘成功前，磁盘仍可能是更早的版本。重启从最近一次成功写入 `User/config.json` 的修订号恢复。
 - 变更通知只登记保存请求。显式保存、防抖和退出保存从同一次捕获取得正文和修订号。相邻快照正文相同，修订号保持原值。正文变化时修订号推进一次。同一个防抖窗口内的多次编辑可能进入同一份快照。未触发通知的编辑可通过显式保存进入快照。
-- 后续 `agent.getSetting` 应从同一份配置快照返回设置值和版本。实现 `agent.setSetting` 时，应在软件内与玩家编辑共用的同步路径上捕获当前设置、核对 `expectedRevision`、应用并保存修改。状态查询中的版本只描述最近捕获的快照，设置写入时仍须核对当前内容。
+- 两个工具只接受白名单键 `autoPickConfig.enabled` 和 `autoSkipConfig.enabled`。读取在 UI 线程从同一份快照返回 `key`、`value` 与 `currentRevision`。写入在 UI 线程重新捕获当前设置，用该修订号检查 `expectedRevision`，写盘成功后更新界面，并返回 `saved=true`。
+- 读取遇到尚未捕获的玩家修改时会推进内存修订号，读取本身不写盘，响应省略 `saved`。将当前值再次写入时仍会确认快照已落盘，因此可保存此前尚未写盘的玩家修改，正文相同的快照沿用同一修订号。
+- `unknown_setting` 表示键不在白名单内，`invalid_value` 表示传入值不是 JSON 布尔值，`invalid_revision` 表示传入版本不是有效的正 64 位整数。 `revision_conflict` 与 `save_failed` 均返回当时有效的 `value`、`currentRevision` 和 `saved=false`。写盘失败时旧值继续生效，已分配的内存修订号保留。重启仍以最后一次成功落盘的快照为准。
+- UI 队列超时会取消尚未开始的请求并返回 `ui_timeout`。如果桥接已发出写入但连接超时，应重新读取设置确认结果。
 
 ## 5. 分发包清单（`Automation/manifest.json`）
 

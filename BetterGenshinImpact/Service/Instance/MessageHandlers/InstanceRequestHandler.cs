@@ -58,7 +58,8 @@ internal sealed class InstanceRequestHandler
         {
             if (request.Operation.StartsWith("agent.", StringComparison.Ordinal))
             {
-                return _agentRequestHandler.Handle(connection.ClientSessionId, request);
+                return await _agentRequestHandler.HandleAsync(connection.ClientSessionId, request, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             return request.Operation switch
