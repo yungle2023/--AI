@@ -146,7 +146,8 @@ public sealed partial class AgentRunService
         string taskId,
         long currentConfigRevision,
         long? expectedRevision,
-        string? clientRequestId)
+        string? clientRequestId,
+        AllConfig? frozenConfig = null)
     {
         if (!DefinitionsById.TryGetValue(taskId, out var definition))
         {
@@ -242,7 +243,7 @@ public sealed partial class AgentRunService
                 _runIdByClientRequestId[clientRequestId] = runId;
             }
 
-            handleToLaunch = new ActiveRunHandle(runId, definition, createdSnapshot, runsDir);
+            handleToLaunch = new ActiveRunHandle(runId, definition, createdSnapshot, runsDir, frozenConfig);
             _activeRun = handleToLaunch;
             handleToLaunch.CompletionTask = Task.Run(() => ExecuteRunCoreAsync(handleToLaunch));
         }
@@ -387,8 +388,11 @@ public sealed partial class AgentRunService
         {
             if (_useGlobalCancellationContext)
             {
-                CancellationContext.Instance.Set();
-                globalCancelReg = CancellationContext.Instance.Cts.Token.Register(() =>
+                // 记下本次运行自己建立的取消源：后续停止请求只取消这个实例，
+                // 不再读取“当前全局上下文”，避免旧运行的延迟停止命中后继运行。
+                var ambientScope = CancellationContext.Instance.Reset();
+                handle.AmbientScope = ambientScope;
+                globalCancelReg = ambientScope.Token.Register(() =>
                 {
                     lock (_sync)
                     {
@@ -415,13 +419,14 @@ public sealed partial class AgentRunService
                     handle.Definition.Id,
                     handle.Definition.Name,
                     handle.InitialSnapshot.ConfigRevision,
+                    handle.FrozenConfig,
                     handle.Definition);
 
                 await _executor(execContext, handle.Cts.Token).ConfigureAwait(false);
 
                 if (handle.StopRequested
                     || handle.Cts.IsCancellationRequested
-                    || (_useGlobalCancellationContext && CancellationContext.Instance.IsCancellationRequested))
+                    || handle.AmbientScope is { IsCancellationRequested: true })
                 {
                     terminalState = AgentRunStates.Cancelled;
                     errorCode = "cancelled";
@@ -433,7 +438,7 @@ public sealed partial class AgentRunService
         {
             if (handle.StopRequested
                 || handle.Cts.IsCancellationRequested
-                || (_useGlobalCancellationContext && CancellationContext.Instance.IsCancellationRequested)
+                || handle.AmbientScope is { IsCancellationRequested: true }
                 || ex is OperationCanceledException)
             {
                 terminalState = AgentRunStates.Cancelled;
@@ -477,9 +482,21 @@ public sealed partial class AgentRunService
         finally
         {
             await globalCancelReg.DisposeAsync().ConfigureAwait(false);
-            if (_useGlobalCancellationContext)
+            if (handle.AmbientScope is { } ambientScope)
             {
-                CancellationContext.Instance.Clear();
+                // 只在全局上下文仍属于本次运行时清理：若期间已有后继运行接管，
+                // 旧运行绝不能把新运行刚建立的取消上下文清掉，只能释放自己的取消源。
+                if (!CancellationContext.Instance.ClearIfCurrent(ambientScope))
+                {
+                    try
+                    {
+                        ambientScope.Dispose();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+
                 RunnerContext.Instance.Clear();
             }
 
@@ -522,7 +539,12 @@ public sealed partial class AgentRunService
         AgentRunExecutionContext context,
         CancellationToken cancellationToken)
     {
-        var config = TaskContext.Instance().Config;
+        // 只使用提交时冻结的配置副本：提交与任务初始化之间玩家改设置时，任务不会再采用
+        // 与运行记录（configRevision）不一致的实时参数。副本缺失时宁可失败也不静默漂移。
+        var config = context.FrozenConfig
+                     ?? throw new AgentTaskFailureException(
+                         "config_snapshot_missing",
+                         "任务提交时未能冻结配置快照，已拒绝执行以避免采用与运行记录不一致的参数。");
         context.Definition.ValidatePreconditions?.Invoke(config);
 
         await EnsureGameRuntimeReadyAsync(config, context.Definition.WaitForMainUi, cancellationToken)
@@ -642,12 +664,25 @@ public sealed partial class AgentRunService
         }
     }
 
-    private void SignalCancellation(ActiveRunHandle handle)
+    private static void SignalCancellation(ActiveRunHandle handle)
     {
         handle.SafeCancel();
-        if (_useGlobalCancellationContext)
+
+        // 停止请求离开运行锁后，旧运行可能已经收尾、后继运行已经接管全局取消上下文。
+        // 这里只取消该运行自己持有的取消源，绝不重新读取“当前全局上下文”再取消，
+        // 否则会误取消后继运行。
+        if (handle.AmbientScope is not { } ambientScope)
         {
-            CancellationContext.Instance.Cancel();
+            return;
+        }
+
+        try
+        {
+            ambientScope.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 该运行已收尾并释放了自己的取消源，视为已取消。
         }
     }
 
@@ -1027,7 +1062,8 @@ public sealed partial class AgentRunService
         string runId,
         RunnableTaskDefinition definition,
         AgentRunSnapshot initialSnapshot,
-        string runsDirectory)
+        string runsDirectory,
+        AllConfig? frozenConfig)
     {
         public string RunId { get; } = runId;
 
@@ -1037,7 +1073,24 @@ public sealed partial class AgentRunService
 
         public string RunsDirectory { get; } = runsDirectory;
 
+        /// <summary>
+        /// 提交时冻结的配置副本，与 <see cref="InitialSnapshot"/> 的 ConfigRevision 出自同一次捕获。
+        /// </summary>
+        public AllConfig? FrozenConfig { get; } = frozenConfig;
+
         public CancellationTokenSource Cts { get; } = new();
+
+        private CancellationTokenSource? _ambientScope;
+
+        /// <summary>
+        /// 本次运行在全局取消上下文（<see cref="CancellationContext"/>）中持有的取消源。
+        /// 停止请求只取消这个实例，因此不会命中后来接管的运行。
+        /// </summary>
+        public CancellationTokenSource? AmbientScope
+        {
+            get => Volatile.Read(ref _ambientScope);
+            set => Volatile.Write(ref _ambientScope, value);
+        }
 
         public volatile bool StopRequested;
 
@@ -1079,6 +1132,7 @@ internal sealed record AgentRunExecutionContext(
     string TaskId,
     string TaskName,
     long ConfigRevision,
+    AllConfig? FrozenConfig,
     RunnableTaskDefinition Definition);
 
 internal sealed record AgentSubmitRunOutcome(

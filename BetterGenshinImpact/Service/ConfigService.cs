@@ -451,6 +451,21 @@ public class ConfigService : IConfigService
 
     internal long ReadCurrentRevision() => CaptureSnapshot(forSave: false).Revision;
 
+    /// <summary>
+    /// 在同一次捕获中同时取得修订号与配置副本，用于提交任务时冻结生效参数。
+    /// 修订号与副本源自同一份正文，之后对活动配置的修改不会影响该副本。
+    /// </summary>
+    internal (AllConfig Config, long Revision) CaptureFrozenConfig()
+    {
+        lock (_snapshotLocker)
+        {
+            var snapshot = CaptureSnapshot(forSave: false);
+            var config = JsonSerializer.Deserialize<AllConfig>(snapshot.Json, JsonOptions)
+                         ?? throw new InvalidOperationException("配置快照反序列化失败，无法冻结任务参数。");
+            return (config, snapshot.Revision);
+        }
+    }
+
     internal (bool Value, long Revision) ReadAgentBoolean(string section)
     {
         var snapshot = CaptureSnapshot(forSave: false);

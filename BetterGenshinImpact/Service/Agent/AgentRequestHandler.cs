@@ -246,10 +246,20 @@ internal sealed class AgentRequestHandler
                 return InstanceIpcEnvelope.Failure(request, "agent_disabled_by_user", "玩家已暂停外部 AI 控制接入。");
             }
 
-            var currentRevision = _configService is not null
-                ? _configService.ReadCurrentRevision()
-                : _getConfigRevision();
-            var outcome = _runService.SubmitRun(taskId, currentRevision, expectedRevision, clientRequestId);
+            // 修订号与生效配置必须来自同一次捕获：任务执行只使用这份冻结副本，
+            // 提交之后、任务初始化之前的设置改动不会再让运行记录与实际参数不一致。
+            AllConfig? frozenConfig = null;
+            long currentRevision;
+            if (_configService is not null)
+            {
+                (frozenConfig, currentRevision) = _configService.CaptureFrozenConfig();
+            }
+            else
+            {
+                currentRevision = _getConfigRevision();
+            }
+
+            var outcome = _runService.SubmitRun(taskId, currentRevision, expectedRevision, clientRequestId, frozenConfig);
             return outcome.Success
                 ? InstanceIpcEnvelope.Response(request, outcome.Snapshot)
                 : InstanceIpcEnvelope.Failure(

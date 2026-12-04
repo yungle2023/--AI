@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Instance;
 using Newtonsoft.Json;
@@ -553,6 +556,141 @@ public class AgentRunServiceTests
         }
         finally
         {
+            CleanupDirectory(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task SubmitRun_ShouldExecuteWithFrozenConfigEvenWhenLiveConfigChangesBeforeTaskStart()
+    {
+        var tempRoot = CreateTempInstallRoot();
+        using var semaphore = new SemaphoreSlim(1, 1);
+        var observedTcs = new TaskCompletionSource<(AllConfig? Config, long Revision)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            // 模拟 ConfigService.CaptureFrozenConfig 给出的一份"提交时"副本
+            var liveConfig = new AllConfig();
+            liveConfig.AutoArtifactSalvageConfig.MaxArtifactStar = "4";
+            var frozenConfig = System.Text.Json.JsonSerializer.Deserialize<AllConfig>(
+                System.Text.Json.JsonSerializer.Serialize(liveConfig, ConfigService.JsonOptions),
+                ConfigService.JsonOptions)!;
+            frozenConfig.ConfigRevision = 7;
+
+            var runService = new AgentRunService(
+                getInstallRoot: () => tempRoot,
+                taskSemaphore: semaphore,
+                executor: (ctx, _) =>
+                {
+                    observedTcs.TrySetResult((ctx.FrozenConfig, ctx.ConfigRevision));
+                    return Task.CompletedTask;
+                });
+
+            var outcome = runService.SubmitRun(
+                "auto_artifact_salvage",
+                currentConfigRevision: 7,
+                expectedRevision: 7,
+                clientRequestId: null,
+                frozenConfig: frozenConfig);
+            Assert.True(outcome.Success);
+            Assert.Equal(7L, outcome.Snapshot!.ConfigRevision);
+
+            // 提交之后、任务真正开始之前玩家改了设置
+            liveConfig.AutoArtifactSalvageConfig.MaxArtifactStar = "1";
+
+            var observed = await observedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Same(frozenConfig, observed.Config);
+            Assert.Equal("4", observed.Config!.AutoArtifactSalvageConfig.MaxArtifactStar);
+            Assert.Equal(observed.Config.ConfigRevision, observed.Revision);
+            Assert.Equal(outcome.Snapshot.ConfigRevision, observed.Revision);
+
+            var terminal = await WaitForTerminalAsync(runService, outcome.Snapshot.RunId);
+            Assert.Equal(AgentRunStates.Succeeded, terminal.State);
+        }
+        finally
+        {
+            CleanupDirectory(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task LateStopSignalForFinishedRun_ShouldNotCancelTheSuccessorRun()
+    {
+        var tempRoot = CreateTempInstallRoot();
+        using var semaphore = new SemaphoreSlim(1, 1);
+        using var stopCallbackGate = new ManualResetEventSlim(false);
+        var enteredRun1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopThreadBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRun1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredRun2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRun2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var launchCount = 0;
+
+        try
+        {
+            var runService = new AgentRunService(
+                getInstallRoot: () => tempRoot,
+                taskSemaphore: semaphore,
+                useGlobalCancellationContext: true,
+                executor: async (_, ct) =>
+                {
+                    if (Interlocked.Increment(ref launchCount) == 1)
+                    {
+                        // 旧运行故意不响应 ct，只由测试放行结束；但在运行自己的取消源上注册一个阻塞回调，
+                        // 把停止线程卡在 SignalCancellation 的 handle.SafeCancel() 内部，
+                        // 从而确定性地制造"旧运行已收尾、新运行已接管全局取消上下文"的窗口。
+                        ct.Register(() =>
+                        {
+                            stopThreadBlocked.TrySetResult();
+                            stopCallbackGate.Wait(TimeSpan.FromSeconds(5));
+                        });
+
+                        enteredRun1.TrySetResult();
+                        await releaseRun1.Task;
+                        return;
+                    }
+
+                    enteredRun2.TrySetResult();
+                    await releaseRun2.Task.WaitAsync(ct);
+                });
+
+            var run1 = runService.SubmitRun("auto_cook", 10, 10, null);
+            Assert.True(run1.Success);
+            var run1Id = run1.Snapshot!.RunId;
+
+            // 必须先确认运行已真正开始（阻塞回调已注册），否则停止请求可能在启动阶段就完成，
+            // 根本走不到 SignalCancellation。
+            await enteredRun1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var stopTask = Task.Run(() => runService.StopRunAsync(run1Id));
+            await stopThreadBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // 旧运行收尾：终态必须是 cancelled，并释放任务信号量
+            releaseRun1.TrySetResult();
+            var run1Terminal = await WaitForTerminalAsync(runService, run1Id);
+            Assert.Equal(AgentRunStates.Cancelled, run1Terminal.State);
+
+            // 新运行接手全局取消上下文之后，旧运行的停止请求才继续执行
+            var run2 = runService.SubmitRun("auto_wood", 11, null, null);
+            Assert.True(run2.Success);
+            var run2Id = run2.Snapshot!.RunId;
+            await enteredRun2.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            stopCallbackGate.Set();
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // 给取消传播留出时间：旧运行的延迟停止绝不能命中新运行
+            await Task.Delay(300);
+            Assert.Equal(AgentRunStates.Running, runService.GetRun(run2Id)?.State);
+
+            releaseRun2.TrySetResult();
+            var run2Terminal = await WaitForTerminalAsync(runService, run2Id);
+            Assert.Equal(AgentRunStates.Succeeded, run2Terminal.State);
+        }
+        finally
+        {
+            stopCallbackGate.Set();
             CleanupDirectory(tempRoot);
         }
     }
