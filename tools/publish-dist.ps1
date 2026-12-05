@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
-param()
+param([string] $ScriptRepoIndex)
 
 $ErrorActionPreference = 'Stop'
+if ($ScriptRepoIndex) { $ScriptRepoIndex = (Resolve-Path -LiteralPath $ScriptRepoIndex).Path }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $previousPackages = $env:NUGET_PACKAGES
 Push-Location $root
@@ -18,6 +19,7 @@ try {
 
     $mainPublishDir = Join-Path $root 'BetterGenshinImpact/bin/x64/Release/net8.0-windows10.0.22621.0/publish/win-x64'
     Copy-Item -Path (Join-Path $mainPublishDir '*') -Destination $distRoot -Recurse -Force
+    & (Join-Path $PSScriptRoot 'Copy-ScriptRepoFrontend.ps1') -DestinationRoot $distRoot -ScriptRepoIndex $ScriptRepoIndex
 
     $automationDistDir = Join-Path $distRoot 'Automation'
     dotnet publish 'BetterGI.McpBridge/BetterGI.McpBridge.csproj' -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=embedded -p:DebugSymbols=false -o $automationDistDir

@@ -335,6 +335,12 @@ public partial class ScriptRepoWindow
     [RelayCommand]
     private async Task OpenLocalScriptRepo()
     {
+        if (!File.Exists(Path.Combine(ScriptRepoUpdater.RepoWebAssetsPath, "index.html")))
+        {
+            await ThemedMessageBox.ErrorAsync("当前安装缺少脚本仓库网页，请重新构建或安装完整分发包。");
+            return;
+        }
+
         // 检查是否需要提示用户更新仓库
         var shouldContinue = await CheckAndPromptRepoUpdate();
         if (shouldContinue)

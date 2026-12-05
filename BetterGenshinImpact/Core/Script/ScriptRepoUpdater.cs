@@ -77,6 +77,7 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
 
     // 中央仓库默认文件夹名
     public static readonly string CenterRepoFolderName = "bettergi-scripts-list";
+    internal static string RepoWebAssetsPath => Global.Absolute(@"Assets\Web\ScriptRepo");
 
     /// <summary>
     /// 当前活跃的中央仓库路径（根据用户配置的渠道动态解析）
@@ -2979,10 +2980,9 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             // _webWindow.NavigateToFile(Global.Absolute(@"Assets\Web\ScriptRepo\index.html"));
             _webWindow.Panel!.OnWebViewInitializedAction = () =>
             {
-                var assetsPath = Global.Absolute(@"Assets\Web\ScriptRepo");
                 _webWindow.Panel!.WebView.CoreWebView2.SetVirtualHostNameToFolderMapping(
                     "bettergi.local",
-                    assetsPath,
+                    RepoWebAssetsPath,
                     CoreWebView2HostResourceAccessKind.Allow
                 );
 
