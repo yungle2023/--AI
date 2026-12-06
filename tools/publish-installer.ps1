@@ -42,8 +42,23 @@ $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $configPath -Encod
 
 & $builder gen -i $dist.FullName -m $metadataPath -o $dataDir -r $Repository -t $version -j 6
 if ($LASTEXITCODE -ne 0) { throw '生成安装载荷失败' }
-& $builder pack -c $configPath -m $metadataPath -d $dataDir -o $installer `
-    --icon (Join-Path $root 'Build/micasetup/FaviconSetup.ico')
-if ($LASTEXITCODE -ne 0) { throw 'Kachina 安装程序打包失败' }
 
+# The packer uses a fixed temporary executable name for its resource update.
+$packTemp = New-Item -ItemType Directory -Path (Join-Path $stage 'packer-temp')
+$stagedInstaller = Join-Path $stage 'BetterGI.Modular_Setup.exe'
+$previousTemp, $previousTmp = $env:TEMP, $env:TMP
+try {
+    $env:TEMP = $packTemp.FullName
+    $env:TMP = $packTemp.FullName
+    & $builder pack -c $configPath -m $metadataPath -d $dataDir -o $stagedInstaller
+    if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $stagedInstaller).Length -eq 0) {
+        throw 'Kachina 安装程序打包失败'
+    }
+}
+finally {
+    $env:TEMP = $previousTemp
+    $env:TMP = $previousTmp
+}
+
+Copy-Item -LiteralPath $stagedInstaller -Destination $installer
 Get-FileHash -Algorithm SHA256 -LiteralPath $installer
