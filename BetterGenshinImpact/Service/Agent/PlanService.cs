@@ -174,15 +174,22 @@ public sealed partial class PlanService
         {
             var date = Day(day);
             var plan = ReadOptional<AgentAccountPlan>(PlanPath(uid, date));
-            if (plan is not null && (plan.Uid != uid || plan.Day != date || plan.Steps is null || plan.PlanRevision < 1))
+            if (plan is null) return null;
+            if (plan.Uid != uid || plan.Day != date || plan.Steps is null || plan.PlanRevision < 1)
                 throw new PlanException("invalid_plan_file", $"计划文件与「{uid}/{date}」不匹配。");
+
+            for (var index = 0; index < plan.Steps.Length; index++)
+            {
+                if (plan.Steps[index] is { DriverType: Group } step)
+                    plan.Steps[index] = step with { ParameterSource = Source(Group, step.EntryRef, plan.TemplateName) };
+            }
             return plan;
         }
     }
 
     internal static string Source(string driver, string entry, string? template)
     {
-        if (driver == Group) return $"配置组：{entry}。JS 入口、依赖和全局配置在执行时读取。";
+        if (driver == Group) return $"配置组：{entry}。提交时固定配置组、JS 清单和主入口。依赖与资源在执行时读取。";
         var item = Builtins.FirstOrDefault(x => x.EntryRef == entry)
             ?? throw new PlanException("unknown_entry", $"未知内置入口「{entry}」。");
         return item.RequiresTemplate ? $"任务配置：{template ?? "待选择"}。" : "原生任务及其独立配置";
