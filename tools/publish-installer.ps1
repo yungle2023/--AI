@@ -12,11 +12,24 @@ $sevenZip = Join-Path $root 'Build/MicaSetup.Tools/7-Zip/7z.exe'
 $installer = Join-Path $dist.Parent.FullName ($dist.Name + '_Setup.exe')
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('bettergi-modular-setup-' + [Guid]::NewGuid().ToString('N'))
 
-if (-not (Test-Path -LiteralPath (Join-Path $dist.FullName 'Automation/manifest.json') -PathType Leaf)) {
+$manifestPath = Join-Path $dist.FullName 'Automation/manifest.json'
+if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
     throw '请使用 tools/publish-dist.ps1 生成分发包后再打包安装程序'
 }
-if (Test-Path -LiteralPath (Join-Path $dist.FullName 'User')) { throw '分发包包含 User 目录' }
 if (Test-Path -LiteralPath $installer) { throw "目标安装程序已存在：$installer" }
+
+$manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+$defaultUserFiles = git -C $root -c core.quotepath=false ls-tree -r --name-only $manifest.commit -- 'BetterGenshinImpact/User'
+if ($LASTEXITCODE -ne 0) { throw '无法读取分发包对应的源码清单' }
+$userRoot = Join-Path $dist.FullName 'User'
+if (Test-Path -LiteralPath $userRoot) {
+    foreach ($file in (Get-ChildItem -LiteralPath $userRoot -File -Force -Recurse)) {
+        $relativePath = [IO.Path]::GetRelativePath($dist.FullName, $file.FullName).Replace('\', '/')
+        if ("BetterGenshinImpact/$relativePath" -notin $defaultUserFiles) {
+            throw "分发包包含额外的用户文件：$relativePath"
+        }
+    }
+}
 
 New-Item -ItemType Directory -Path $stage | Out-Null
 Push-Location $dist.FullName

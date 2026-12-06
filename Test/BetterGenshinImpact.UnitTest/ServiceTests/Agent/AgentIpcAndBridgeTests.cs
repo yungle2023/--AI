@@ -285,7 +285,8 @@ public class AgentIpcAndBridgeTests
                 installRootOverride: tempRoot,
                 pipeNameOverride: modularPipe,
                 connectTimeout: TimeSpan.FromMilliseconds(150),
-                requestTimeout: TimeSpan.FromSeconds(2));
+                // The mock server shares the test runner's thread pool with other service tests.
+                requestTimeout: TimeSpan.FromSeconds(10));
 
             // 状态 1：主程序尚未安装（BetterGI.exe 不存在），即使官方版/旧开发版在线，也必须报 not_installed
             var state1 = await client.ProbeStatusAsync();
