@@ -18,8 +18,6 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
-using Newtonsoft.Json;
-using BetterGenshinImpact.GameTask.QuickSereniteaPot;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using System.Linq;
 using System.Threading;
@@ -509,9 +507,9 @@ internal class GoToSereniteaPotTask
                     await Delay(500, ct);
                     // 购买的物品清单
                     var buy = new List<RecognitionObject>();
-                    SelectedConfig.SecretTreasureObjects.RemoveAt(0);
-                    Logger.LogInformation("购买洞天百宝物品：{text}",string.Join(" / ", SelectedConfig.SecretTreasureObjects)); // 输出所有需要购买的商品
-                    foreach (var potBuyItem in SelectedConfig.SecretTreasureObjects)
+                    var shoppingList = SelectedConfig.SecretTreasureObjects.Skip(1).ToArray();
+                    Logger.LogInformation("购买洞天百宝物品：{text}",string.Join(" / ", shoppingList)); // 输出所有需要购买的商品
+                    foreach (var potBuyItem in shoppingList)
                     {
                         switch (potBuyItem)
                         {
@@ -625,9 +623,10 @@ internal class GoToSereniteaPotTask
         await tp.Tp(4508.97509765625, 3630.557373046875); // TP到枫丹
     }
 
-    public async Task DoOnce(CancellationToken ct)
+    public async Task DoOnce(CancellationToken ct, OneDragonFlowConfig? template = null)
     {
-        InitConfigList();
+        if (template is null) InitConfigList();
+        else SelectedConfig = template;
         // /**
         //  * 1. 首先退出到主页面
         //  * 2. 进入尘歌壶
@@ -648,6 +647,7 @@ internal class GoToSereniteaPotTask
         if (!success)
         {
             await Finished(ct);
+            if (template != null) throw new InvalidOperationException("未能进入尘歌壶。");
             return;
         }
         
@@ -657,6 +657,7 @@ internal class GoToSereniteaPotTask
         if (fail)
         {
             await Finished(ct);
+            if (template != null) throw new InvalidOperationException("未能与阿圆交互。");
             return;
         }
 

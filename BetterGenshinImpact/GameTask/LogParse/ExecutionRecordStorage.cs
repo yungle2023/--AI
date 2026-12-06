@@ -175,7 +175,7 @@ public class ExecutionRecordStorage
         return targetDate >= todayStart && targetDate < todayEnd;
     }
 
-    public static bool IsSkipTask(ScriptGroupProject project, out string message,List<DailyExecutionRecord>? dailyRecords=null)
+    public static bool IsSkipTask(ScriptGroupProject project, out string message, List<DailyExecutionRecord>? dailyRecords = null, string? accountUid = null)
     {
         // 初始化消息字符串
         message = "";
@@ -217,7 +217,7 @@ public class ExecutionRecordStorage
             {
                 
                 // 跳过未成功的执行记录
-                if (!record.IsSuccessful) continue;
+                if (!record.IsSuccessful || record.AccountUid != accountUid) continue;
 
                 // 跳过类型或项目名称不匹配的记录
                 if (record.Type != projectType || record.ProjectName != projectName) continue;

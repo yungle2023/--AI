@@ -64,6 +64,43 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - **会话解耦与落盘恢复**：每次状态跃迁（`running` → `stopping` → `succeeded` / `cancelled` / `failed`）均通过临时文件原子替换写入 `<InstallRoot>\User\AgentRuns\<runId>.json`。AI 聊天或桥接进程中途退出不会中断本地执行；重连或重启 `BetterGI.exe` 后仍可通过 `get_run(runId)` 读取同一运行记录（进程异常退出留下的非终态记录会在下次启动时自动对账为 `failed` / `host_restarted`）。
 - **精确取消**：`stop_run(runId)` 仅在 `runId` 匹配当前活动运行时触发取消。取消只作用于该运行自己持有的取消源（运行自身的 `CancellationTokenSource` 与它在 `CancellationContext` 中登记的那个实例），不再在发出停止时重新读取"当前全局上下文"：即使旧运行的停止请求在它收尾、后继运行已经接管之后才执行，也只会命中旧运行，不会误取消新运行。任务退出后归档为 `cancelled`（即使任务内部吞掉 `OperationCanceledException` 也不会误标为 `succeeded`）；对已结束的 `runId` 调用则幂等返回其真实终态。
 
+## 4A 计划入口
+
+`list_plan_templates` 返回 `{accounts: string[], templates: string[], entries: {driverType, entryRef, displayName, requiresTemplate}[]}`。本体维护唯一入口目录。配置组条目使用 `script_group`、不含扩展名的配置组文件名、`requiresTemplate=false`。含启用 Shell 项目的配置组不会列入计划目录。内置项的驱动为 `one_dragon_builtin`。
+
+| 导入名称 | `entryRef` | `requiresTemplate` |
+| --- | --- | --- |
+| 领取邮件 | `claim_mail` | false |
+| 合成树脂 | `craft_resin` | true |
+| 自动秘境 | `auto_domain` | true |
+| 自动首领讨伐 | `auto_boss` | true |
+| 自动幽境危战 | `auto_stygian_onslaught` | false |
+| 领取每日奖励 | `claim_daily_rewards` | true |
+| 领取尘歌壶奖励 | `claim_serenitea_pot_rewards` | true |
+| 自动地脉花 | `auto_ley_line_outcrop` | true |
+
+`list_plan_templates.entries[]` 以 `(driverType, entryRef)` 标识计划步骤。`list_capabilities.runnableTasks` 提供给 `submit_run` 的独立任务 `taskId`。例如，`(one_dragon_builtin, auto_domain)` 交给计划接口，独立任务 `auto_domain` 交给 `submit_run`。两个发现工具的描述分别注明用途，桥接按调用方选择的接口转发。
+
+`import_plan` 同时支持旧名称键和新 ID 三表格式，保持源顺序、启停和重复名称的独立步骤。表间不一致影响完整还原时返回 `invalid_plan_template`，附问题键并保持原计划。导入响应附 `warnings` 字符串数组，源 `NextTaskId` 非空时包含 `template_resume_ignored`。新计划从首个启用步骤开始。`save_plan` 遇到任一步骤带 `Parameters` 字段时返回 `parameters_not_supported`，不产生新修订。
+
+`list_runs(planId, limit)` 只读查本实例计划运行，默认 10 条，最多 50 条。返回 `runs` 数组，每项含 `runId`、`planId`、`planRevision`、`createdAt`、`state`。4A 的 `AllowExecute` 同时管旧 `submit_run` 与新 `submit_plan`，启动被拒返回 `agent_execute_denied`。`Enabled` 打开时仍可按运行号停止。总开关关闭后远程查停返回 `agent_disabled_by_user`，已有运行继续，本机看板可停。
+
+- `get_plan(uid?, day?)` 返回单日计划和 `planRevision`。省略 UID 时返回全部已登记账号的当日概览。省略日期时使用服务器时区的 04:00 游戏日边界。UID 是 9 至 10 位 ASCII 数字字符串，上限为 `2147483647`。
+- `save_plan` 保存有序步骤数组。新增步骤可省略 `stepId` 并由本体分配，修改已有步骤时应传回原 ID。本体在步骤 ID、驱动和入口一致时保留步骤设置，并保留计划的配置关联及有效起点。保存步骤时也可附带 `accountNote`。单独登记账号可使用 `registerAccount=true`、`uid` 和可选的 `accountNote`，省略 `steps` 和 `expectedPlanRevision`。新计划的预期修订号为 0，过期写入或提交返回 `plan_revision_conflict` 和当前计划及修订号。
+- `preflight_plan` 在离线状态可查询静态输入和写入、启动权限。从计划标记的起点开始检查启用步骤。已有步骤设置直接采用保存的设置。旧计划中只有需要配置且无步骤设置的任务才读取绑定模板，缺失时返回 `template_required` 或 `template_not_found`。无启用项目的配置组返回 `empty_script_group`。配置组内启用的 Shell 项目返回 `unsupported_shell_project`。
+- `submit_plan(uid, day?, expectedPlanRevision, clientRequestId?)` 返回运行报告。重试键与运行种类、任务标识和计划 ID 绑定。运行记录含提交时版本、分步状态及输入摘要。配置组遵循组内项目启停和跳过规则，按 UID 查询已完成记录。起点之前的启用步骤记为 `skipped_before_start`，按规则未运行的步骤记为 `skipped`，部分项目跳过时记录执行次数与跳过次数。脚本异常和空配置组保留失败原因。外部优先配置组和自动重启宿主仅用于原调度入口。
+
+本机快捷方式和旧脚本仍可用 `startOneDragon [配置名]`，它使用原一条龙的配置及执行器。要从命令行或 AI 执行看板保存的安排，请提交该账号与日期的 `submit_plan`。
+- `AllowWrite` 管理外部设置写入、计划导入和计划保存。关闭时写入返回 `agent_write_denied`。本机看板直接读取和操作进程内服务。
+
+## Windows 启动授权
+
+正式安装版在「连接 AI」提供「开启免 UAC 启动」和「撤销授权」。从 Program Files 中的 BetterGI.Modular 安装打开软件，完成首次 Windows 授权，再在页面确认开启。安装目录生成「BetterGI.Modular（免 UAC 启动）」快捷方式。软件完全退出后，用此快捷方式打开。
+
+启动授权只绑定当前 Windows 用户和正式安装位置。专用快捷方式或随包 MCP 的 `start_game` 按需触发已授权的启动任务。桥接等待当前安装的主实例就绪后，提交「启动原神与截图器」并返回 `runId`，由本体校验 AI 接入和启动权限。撤销后，桥接无法再唤醒完全退出的软件。状态查询始终只读。启用前检查程序目录及文件的写权限。已有安装若继承了旧版放宽的权限，使用新的正式安装包安装到受保护的目录。卸载前可在「连接 AI」撤销授权。
+
+在桌面开发目录运行时，可从已经打开的 BetterGI 使用 `start_game`。更换随包桥接后，已有 AI 客户端需要重连或重启才能读到新工具。
+
 ## 6. 分发包清单（`Automation/manifest.json`）
 
 由 `tools/publish-dist.ps1` 生成，字段：

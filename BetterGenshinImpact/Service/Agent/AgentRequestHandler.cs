@@ -17,7 +17,7 @@ namespace BetterGenshinImpact.Service.Agent;
 /// 处理来自随包 MCP 桥接的 <c>agent.*</c> 命名管道请求。
 /// 强制校验：当前实例必须为 <see cref="BetterGiInstanceType.Primary"/>，且客户端必须位于同一 Windows Session。
 /// </summary>
-internal sealed class AgentRequestHandler
+internal sealed partial class AgentRequestHandler
 {
     private static readonly TimeSpan SettingDispatchTimeout = TimeSpan.FromSeconds(1);
     private readonly InstanceContext _context;
@@ -30,6 +30,9 @@ internal sealed class AgentRequestHandler
     private readonly ConfigService? _configService;
     private readonly AgentRunService? _runService;
     private readonly Dispatcher? _dispatcher;
+    private readonly PlanService? _plans;
+    private bool AllowWrite => _configService?.Get().AgentAccessConfig.AllowWrite ?? true;
+    private bool AllowExecute => _configService?.Get().AgentAccessConfig.AllowExecute ?? true;
 
     internal AgentRequestHandler(
         InstanceContext context,
@@ -41,7 +44,8 @@ internal sealed class AgentRequestHandler
         Func<string>? getVersion = null,
         ConfigService? configService = null,
         Dispatcher? dispatcher = null,
-        AgentRunService? runService = null)
+        AgentRunService? runService = null,
+        PlanService? plans = null)
     {
         _context = context;
         _isApplicationReady = isApplicationReady;
@@ -53,6 +57,7 @@ internal sealed class AgentRequestHandler
         _configService = configService;
         _dispatcher = dispatcher;
         _runService = runService;
+        _plans = plans;
     }
 
     internal async Task<InstanceIpcEnvelope> HandleAsync(
@@ -96,6 +101,9 @@ internal sealed class AgentRequestHandler
                 await DispatchSettingAsync(request, cancellationToken).ConfigureAwait(false),
             AgentOperations.SubmitRun =>
                 await DispatchSubmitRunAsync(request, cancellationToken).ConfigureAwait(false),
+            AgentOperations.ListPlanTemplates or AgentOperations.GetPlan or AgentOperations.ImportPlan or
+                AgentOperations.SavePlan or AgentOperations.PreflightPlan or AgentOperations.SubmitPlan or AgentOperations.ListRuns =>
+                await DispatchPlanAsync(request, cancellationToken).ConfigureAwait(false),
             AgentOperations.GetRun => HandleGetRun(request),
             AgentOperations.StopRun =>
                 await HandleStopRunAsync(request, cancellationToken).ConfigureAwait(false),
@@ -166,6 +174,9 @@ internal sealed class AgentRequestHandler
                 var current = _configService.ReadAgentBoolean(setting.Section);
                 return InstanceIpcEnvelope.Response(request, new AgentSettingValue(key, current.Value, current.Revision));
             }
+
+            if (!AllowWrite)
+                return InstanceIpcEnvelope.Failure(request, "agent_write_denied", "玩家已关闭外部 AI 写入权限。");
 
             var result = _configService.SaveAgentBoolean(setting.Section, value.Value, expectedRevision, setting.Apply);
             var data = new AgentSettingValue(key, result.Value, result.Revision, result.ErrorCode is null);
@@ -245,6 +256,9 @@ internal sealed class AgentRequestHandler
             {
                 return InstanceIpcEnvelope.Failure(request, "agent_disabled_by_user", "玩家已暂停外部 AI 控制接入。");
             }
+
+            if (!AllowExecute)
+                return InstanceIpcEnvelope.Failure(request, "agent_execute_denied", "玩家已关闭外部 AI 启动权限。");
 
             // 修订号与生效配置必须来自同一次捕获：任务执行只使用这份冻结副本，
             // 提交之后、任务初始化之前的设置改动不会再让运行记录与实际参数不一致。
@@ -419,6 +433,8 @@ internal sealed class AgentRequestHandler
             Ready = _isApplicationReady(),
             Busy = _isTaskBusy(),
             AgentEnabled = _isAgentEnabled(),
+            AllowWrite = AllowWrite,
+            AllowExecute = AllowExecute,
             ConfigRevision = _getConfigRevision(),
             SupportedOperations = AgentOperations.Supported
         };

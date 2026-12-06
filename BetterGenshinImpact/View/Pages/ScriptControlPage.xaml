@@ -73,6 +73,7 @@
                     <ui:ListView.ContextMenu>
                         <ContextMenu>
                             <MenuItem Command="{Binding AddScriptGroupCommand}" Header="{i18n:T 新增组}" />
+                            <MenuItem Command="{Binding AddBackpackScannerGroupCommand}" Header="{i18n:T 添加 BackpackScanner 背包扫描}" />
                             <MenuItem Command="{Binding DeleteScriptGroupCommand}"
                                       CommandParameter="{Binding RelativeSource={RelativeSource Mode=FindAncestor, AncestorType=ContextMenu}, Path=PlacementTarget.SelectedItem}"
                                       Header="{i18n:T 删除组}" />

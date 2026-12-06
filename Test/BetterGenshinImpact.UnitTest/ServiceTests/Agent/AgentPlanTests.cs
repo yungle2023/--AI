@@ -1,0 +1,715 @@
+﻿using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Service.Agent;
+using BetterGenshinImpact.Service.Instance;
+using BetterGenshinImpact.ViewModel.Pages;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace BetterGenshinImpact.UnitTest.ServiceTests.Agent;
+
+public sealed class AgentPlanTests : IDisposable
+{
+    private const string Uid = "2147483647";
+    private const string Today = "2026-12-05";
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"bettergi-plan-{Guid.NewGuid():N}");
+    private readonly TestClock _clock = new();
+    private readonly PlanService _plans;
+
+    public AgentPlanTests() => _plans = new(_clock, Path.Combine(_root, "User"));
+
+    [Theory]
+    [InlineData("2147483648", "uid_unsupported")]
+    [InlineData("3000000000", "uid_unsupported")]
+    [InlineData("012345678", "invalid_uid")]
+    [InlineData("２１４７４８３６４７", "invalid_uid")]
+    public void InvalidUidCannotCreateAccountOrPlan(string uid, string code)
+    {
+        Assert.Equal(code, Assert.Throws<PlanException>(() => _plans.Register(uid)).Code);
+        Assert.Equal(code, Assert.Throws<PlanException>(() => _plans.Save(uid, Today, 0, [Mail()], "user")).Code);
+        Assert.Empty(_plans.Catalog().Accounts);
+    }
+
+    [Fact]
+    public void OfflinePreviewStoresImportedNativeSettingsForEachStepAndKeepsLivePlansSeparate()
+    {
+        var previewUser = Path.Combine(_root, "Offline");
+        var preview = new PlanService(_clock, previewUser);
+        var template = Path.Combine(previewUser, "OneDragon", "daily.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(template)!);
+        File.WriteAllText(template, """
+            {"MinResinToKeep":20,"TaskDefinitions":{"first":"合成树脂","second":"合成树脂"},
+             "TaskEnabledList":{"first":true,"second":false},"TaskOrder":["second","first"]}
+            """);
+        var imported = preview.Import(Uid, Today, "daily", 0).Plan;
+        var editor = OfflineBoardSettings.Load(imported.Steps[1].OfflineSettingsJson);
+        editor.OneDragon.MinResinToKeep = 40;
+        var changed = imported.Steps[1] with { OfflineSettingsJson = editor.Serialize() };
+        var saved = preview.Save(Uid, Today, 1, [changed, imported.Steps[0]], "user");
+        Assert.Equal(2, saved.PlanRevision);
+        Assert.Contains("20", File.ReadAllText(template));
+        var reopened = new PlanService(_clock, previewUser).Get(Uid, Today)!;
+        Assert.Equal(40, OfflineBoardSettings.Load(reopened.Steps[0].OfflineSettingsJson).OneDragon.MinResinToKeep);
+        Assert.Equal(20, OfflineBoardSettings.Load(reopened.Steps[1].OfflineSettingsJson).OneDragon.MinResinToKeep);
+        Assert.False(reopened.Steps[1].Enabled);
+        Assert.Null(_plans.Get(Uid, Today));
+        Assert.Null(preview.Get(Uid, "2026-12-06"));
+    }
+
+    [Fact]
+    public void OfflineNamedConfigurationPreservesOrderSwitchesAndSettingsAcrossDates()
+    {
+        var folder = Path.Combine(_root, "OfflineConfigurations");
+        var preview = new PlanService(_clock, folder);
+        var craftSettings = new OfflineBoardSettings();
+        craftSettings.OneDragon.MinResinToKeep = 40;
+        var craft = new AgentPlanStep("craft", "one_dragon_builtin", "craft_resin", "合成树脂", true,
+            OfflineSettingsJson: craftSettings.Serialize());
+        var mail = new AgentPlanStep("mail", "one_dragon_builtin", "claim_mail", "领取邮件", false);
+        var defaults = preview.GetOfflineConfigurations(Uid, [mail]);
+        Assert.Equal("默认配置", defaults.Single().Name);
+        var named = preview.SaveOfflineConfiguration(Uid, null, "周常", [craft, mail]);
+        var renamed = preview.SaveOfflineConfiguration(Uid, named.Id, "周末", null);
+        Assert.Equal(named.Id, renamed.Id);
+        Assert.Throws<PlanException>(() => preview.SaveOfflineConfiguration(Uid, null, " 周末 ", []));
+
+        var reopened = new PlanService(_clock, folder);
+        var configuration = reopened.GetOfflineConfigurations(Uid, []).Single(x => x.Id == named.Id);
+        Assert.Equal("周末", configuration.Name);
+        var datePlan = reopened.Save(Uid, Today, 0, configuration.Steps, "user", offlineConfigurationId: configuration.Id);
+        Assert.Equal(new[] { "craft", "mail" }, datePlan.Steps.Select(step => step.StepId));
+        Assert.False(datePlan.Steps[1].Enabled);
+        Assert.Equal(40, OfflineBoardSettings.Load(datePlan.Steps[0].OfflineSettingsJson).OneDragon.MinResinToKeep);
+        Assert.Null(reopened.Get(Uid, "2026-12-06"));
+        Assert.DoesNotContain(reopened.GetOfflineConfigurations("100000002", []), x => x.Id == named.Id);
+
+        reopened.DeleteOfflineConfiguration(Uid, named.Id);
+        Assert.DoesNotContain(reopened.GetOfflineConfigurations(Uid, []), x => x.Id == named.Id);
+        Assert.Equal(datePlan.Steps, reopened.Get(Uid, Today)!.Steps);
+    }
+
+    [Fact]
+    public void OfflineStartFollowsStepIdentityAndIsClearedWhenDisabled()
+    {
+        var folder = Path.Combine(_root, "OfflineStart");
+        var plans = new PlanService(_clock, folder);
+        AgentPlanStep[] steps =
+        [
+            new("a", "one_dragon_builtin", "claim_mail", "首次邮件", true),
+            new("b", "one_dragon_builtin", "claim_mail", "下次起点", true),
+            new("c", "one_dragon_builtin", "claim_mail", "停用", false),
+            new("d", "one_dragon_builtin", "claim_mail", "结束", true)
+        ];
+        plans.Save(Uid, Today, 0, steps, "user", offlineNextStepId: "b");
+        var reopened = new PlanService(_clock, folder).Get(Uid, Today)!;
+        Assert.Equal("b", reopened.OfflineNextStepId);
+        Assert.Equal(new[] { "b", "d" }, PlanService.OfflineExecutionPreview(reopened.Steps, reopened.OfflineNextStepId).Select(step => step.StepId));
+        steps[1] = steps[1] with { Enabled = false };
+        var changed = plans.Save(Uid, Today, reopened.PlanRevision, steps, "user", offlineNextStepId: "b");
+        Assert.Null(changed.OfflineNextStepId);
+        Assert.Equal(new[] { "a", "d" }, PlanService.OfflineExecutionPreview(changed.Steps, changed.OfflineNextStepId).Select(step => step.StepId));
+    }
+
+    [Fact]
+    public void DefaultDayChangesAtFourServerTime()
+    {
+        _clock.Now = new(2026, 12, 5, 3, 59, 0, TimeSpan.FromHours(-5));
+        Assert.Equal("2026-12-04", _plans.Day(null));
+        _clock.Now = _clock.Now.AddMinutes(1);
+        Assert.Equal(Today, _plans.Day(null));
+        Assert.Equal("2026-12-10", _plans.Day("2026-12-10"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(", \"TaskDefinitions\": null, \"TaskOrder\": null")]
+    [InlineData(", \"TaskDefinitions\": {}, \"TaskOrder\": []")]
+    public void LegacyTemplateUsesSourcePropertyOrder(string extra)
+    {
+        Asset("OneDragon/legacy.json", """
+            { "TaskEnabledList": { "领取邮件": true, "自动秘境": false }
+            """ + extra + "}");
+        var result = _plans.Import(Uid, Today, "legacy", 0);
+        Assert.Equal(["claim_mail", "auto_domain"], result.Plan.Steps.Select(s => s.EntryRef));
+        Assert.False(result.Plan.Steps[1].Enabled);
+        Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public void ImportRetainsIndependentDuplicateNamesAndRejectsInvalidOrderAtomically()
+    {
+        const string template = """
+          { "TaskDefinitions": { "a": "领取邮件", "b": "领取邮件" },
+            "TaskEnabledList": { "a": true, "b": false },
+            "TaskOrder": ["b", "a"], "NextTaskId": "b" }
+          """;
+        var file = Asset("OneDragon/daily.json", template);
+        var imported = _plans.Import(Uid, Today, "daily", 0);
+        Assert.Equal(["template_resume_ignored"], imported.Warnings);
+        Assert.Equal(1, imported.Plan.PlanRevision);
+        Assert.False(imported.Plan.Steps[0].Enabled);
+        Assert.True(imported.Plan.Steps[1].Enabled);
+        Assert.Equal(2, imported.Plan.Steps.Select(s => s.StepId).Distinct().Count());
+        Assert.Equal(1, _plans.Import(Uid, Today, "daily", 1).Plan.PlanRevision);
+        Assert.Equal(template, File.ReadAllText(file));
+
+        File.WriteAllText(file, template.Replace("\"b\", \"a\"", "\"b\", \"b\""));
+        Assert.Equal("invalid_plan_template", Assert.Throws<PlanException>(() => _plans.Import(Uid, Today, "daily", 1)).Code);
+        Assert.Equal(imported.Plan.Steps, _plans.Get(Uid, Today)!.Steps);
+        Assert.Equal(1, _plans.Get(Uid, Today)!.PlanRevision);
+    }
+
+    [Fact]
+    public async Task IpcAndLocalUseSamePlanAndPreserveConflictsAndParameters()
+    {
+        var uid = Uid;
+        var day = Today;
+        using var semaphore = new SemaphoreSlim(1);
+        var runs = TestRuns(semaphore, (_, _) => Task.CompletedTask);
+        var session = Process.GetCurrentProcess().SessionId;
+        var handler = new AgentRequestHandler(new InstanceContext(BetterGiInstanceType.Primary, "plan", session),
+            () => true, () => 1, getInstallRoot: () => _root, runService: runs, plans: _plans);
+        Task<InstanceIpcEnvelope> Send(string op, object data)
+        {
+            var request = JObject.FromObject(data, InstanceIpcProtocol.Serializer);
+            request["installRoot"] = _root;
+            return handler.HandleAsync(session, InstanceIpcEnvelope.Request(op, request));
+        }
+
+        Asset("ScriptGroup/test.json", """{"Projects": [{"Type":"KeyMouse", "Name":"route.json", "Status":"Enabled", "RunNum":1}]}""");
+        Asset("KeyMouseScript/route.json", "{}");
+        var script = new AgentPlanStep("script", "script_group", "test", "测试组", true);
+        var settings = new OfflineBoardSettings();
+        settings.OneDragon.MinResinToKeep = 40;
+        var craft = new AgentPlanStep("craft", PlanService.Builtin, "craft_resin", "合成树脂", true,
+            OfflineSettingsJson: settings.Serialize());
+        var local = _plans.Save(uid, day, 0, [craft, script], "user",
+            offlineConfigurationId: "configuration", offlineNextStepId: craft.StepId);
+        AgentAccountPlan? notification = null;
+        _plans.Saved += plan => notification = plan;
+        var changed = await Send(AgentOperations.SavePlan, new { uid, day, expectedPlanRevision = 1, steps = new[] { script, craft }, accountNote = "大号" });
+        Assert.True(changed.Success);
+        Assert.Equal(2, notification!.PlanRevision);
+        Assert.Equal("script", notification.Steps[0].StepId);
+        Assert.Equal(craft.OfflineSettingsJson, notification.Steps[1].OfflineSettingsJson);
+        Assert.Equal("configuration", notification.OfflineConfigurationId);
+        Assert.Equal(craft.StepId, notification.OfflineNextStepId);
+        Assert.Equal("大号", _plans.AccountRoster().Single().Note);
+        Assert.Equal(1, local.PlanRevision);
+        Assert.Equal("plan_revision_conflict", Assert.Throws<PlanException>(() => _plans.Save(uid, day, 1, local.Steps, "user")).Code);
+        Assert.Equal("plan_revision_conflict", Assert.Throws<PlanException>(() => _plans.Submit(runs, uid, day, 1, null, new(), 1)).Code);
+
+        var unsupported = JObject.FromObject(Mail(), InstanceIpcProtocol.Serializer);
+        unsupported["Parameters"] = JValue.CreateNull();
+        var invalid = await Send(AgentOperations.SavePlan, new { uid, day, expectedPlanRevision = 2, steps = new[] { unsupported } });
+        Assert.Equal("parameters_not_supported", invalid.ErrorCode);
+        var final = _plans.Save(uid, day, 2, [script with { Enabled = false }, Mail()], "user");
+        var read = await Send(AgentOperations.GetPlan, new { uid, day });
+        Assert.Equal(3, (long)read.Data!["planRevision"]!);
+        Assert.False((bool)read.Data["plan"]!["steps"]![0]!["enabled"]!);
+        Assert.Equal(final.PlanRevision, _plans.Save(uid, day, 3, final.Steps, "user").PlanRevision);
+    }
+
+    [Fact]
+    public void PreflightCapturesRawBytesAndRejectsUnsupportedInputs()
+    {
+        const string groupJson = """
+          {"Projects": [{"Type":"Javascript", "FolderName":"扫描", "Status":"Enabled", "RunNum":1}]}
+          """;
+        Asset("OneDragon/day.json", """{"TaskEnabledList":{"采集":true},"MinResinToKeep":20}""");
+        Asset("ScriptGroup/采集.json", groupJson);
+        Asset("JsScript/扫描/manifest.json", """{"name":"扫描","version":"1","main":"./src/custom.js"}""");
+        var js = Asset("JsScript/扫描/src/custom.js", "// a", bom: true);
+        var imported = _plans.Import(Uid, Today, "day", 0);
+        var original = _plans.Preflight(Uid, Today);
+        // Imported step is a script group only — unused OneDragon template must not be frozen (4A-R6).
+        Assert.Equal(3, original.Assets.Length);
+        Assert.Null(original.Template);
+        Assert.DoesNotContain(original.Assets, a => a.Kind == "template");
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(js))), original.Assets.Single(a => a.Kind == "js_main").Sha256);
+        Asset("OneDragon/day.json", """{"TaskEnabledList":{"采集":false},"MinResinToKeep":40}""");
+        File.AppendAllText(js, "\r\n");
+        var updated = _plans.Preflight(Uid, Today);
+        Assert.Null(updated.Template);
+        Assert.Equal(imported.Plan.PlanRevision, updated.Plan.PlanRevision);
+        Assert.NotEqual(original.Assets.Single(a => a.Kind == "js_main").Sha256, updated.Assets.Single(a => a.Kind == "js_main").Sha256);
+
+        Asset("ScriptGroup/采集.json", """{"Projects":[{"Type":"Shell","Status":"Enabled","RunNum":1}]}""");
+        Assert.Equal("unsupported_shell_project", Assert.Throws<PlanException>(() => _plans.Preflight(Uid, Today)).Code);
+        Asset("ScriptGroup/采集.json", """{"Projects":[]}""");
+        Assert.Equal("empty_script_group", Assert.Throws<PlanException>(() => _plans.Preflight(Uid, Today)).Code);
+    }
+
+    [Fact]
+    public void PlanWithoutTemplateOnlyChecksEnabledSteps()
+    {
+        var pot = new AgentPlanStep("pot", "one_dragon_builtin", "claim_serenitea_pot_rewards", "尘歌壶", true);
+        _plans.Save(Uid, Today, 0, [], "user");
+        Assert.Equal("no_enabled_steps", Assert.Throws<PlanException>(() => _plans.Preflight(Uid, Today)).Code);
+        _plans.Save(Uid, Today, 1, [Mail(), pot], "user");
+        Assert.Equal("template_required", Assert.Throws<PlanException>(() => _plans.Preflight(Uid, Today)).Code);
+        _plans.Save(Uid, Today, 2, [Mail(), pot with { Enabled = false }], "user");
+        Assert.Empty(_plans.Preflight(Uid, Today).Assets);
+    }
+
+    [Fact]
+    public async Task PlanSharesSoloSemaphoreAndPersistsFailedSkippedAndCancelledSteps()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var semaphore = new SemaphoreSlim(1, 1);
+        var runs = TestRuns(semaphore, async (s, ct) =>
+        {
+            Assert.Equal(0, semaphore.CurrentCount);
+            if (s.StepId == "fail") throw new InvalidOperationException("界面异常");
+            entered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        });
+        var steps = new[] { Mail("fail"), Mail("skip") with { Enabled = false }, Mail("wait"), Mail("later") };
+        _plans.Save(Uid, Today, 0, steps, "user");
+        var submit = _plans.Submit(runs, Uid, Today, 1, "shared", new(), 1);
+        Assert.True(submit.Success);
+        var runId = submit.Snapshot!.RunId;
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("client_request_id_conflict", runs.SubmitRun("auto_cook", 1, null, "shared").ErrorCode);
+        Assert.Equal("task_busy", runs.SubmitRun("auto_cook", 1, null, null).ErrorCode);
+        Assert.Equal("client_request_id_conflict", _plans.Submit(runs, Uid, "2026-12-06", 0, "shared", new(), 1).ErrorCode);
+        Assert.Equal(runId, _plans.Submit(runs, Uid, Today, 0, "shared", new(), 1).Snapshot!.RunId);
+        var stopped = await runs.StopRunAsync(runId);
+        Assert.Equal("cancelled", stopped!.State);
+        Assert.Equal(["failed", "skipped_disabled", "cancelled", "not_run"], stopped.Steps!.Select(s => s.State));
+        Assert.Equal(1, semaphore.CurrentCount);
+        var restarted = TestRuns(semaphore, (_, _) => Task.CompletedTask);
+        Assert.Equal(stopped.Steps, restarted.ListRuns($"{Uid}/{Today}", 1).Single().Steps);
+        Assert.Empty(restarted.ListRuns($"{Uid}/2026-12-06", 1));
+    }
+
+    [Fact]
+    public async Task InitialUidMismatchPreventsStepsAndHostRestartFinishesPending()
+    {
+        using var semaphore = new SemaphoreSlim(1);
+        var calls = 0;
+        var verifier = new MainUiGameUidVerifier(() => 123456789);
+        var runs = TestRuns(semaphore, (_, _) => { calls++; return Task.CompletedTask; }, verifier);
+        _plans.Save(Uid, Today, 0, [Mail()], "user");
+        var run = _plans.Submit(runs, Uid, Today, 1, null, new(), 1).Snapshot!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (runs.HasActiveRun) await Task.Delay(20, timeout.Token);
+        Assert.Equal(0, calls);
+        Assert.Equal("uid_mismatch", runs.GetRun(run.RunId)!.ErrorCode);
+
+        const string stranded = "stranded";
+        var running = run.Steps![0] with { State = "running" };
+        Asset($"AgentRuns/{stranded}.json", JsonConvert.SerializeObject(run with
+        {
+            RunId = stranded,
+            Steps = [running, running with { StepId = "next", State = "pending" }]
+        }));
+        var afterRestart = TestRuns(semaphore, (_, _) => Task.CompletedTask).GetRun(stranded)!;
+        Assert.Equal("host_restarted", afterRestart.ErrorCode);
+        Assert.Equal(["interrupted", "not_run"], afterRestart.Steps!.Select(s => s.State));
+        Assert.Equal("host_restarted", TestRuns(semaphore, (_, _) => Task.CompletedTask).GetRun(stranded)!.ErrorCode);
+    }
+
+    [Fact]
+    public async Task FailedStepContinuesOnlyAfterUidRecheck()
+    {
+        using var semaphore = new SemaphoreSlim(1);
+        var verifier = new RecordingVerifier();
+        var runs = TestRuns(semaphore, (step, _) =>
+        {
+            if (step.StepId == "first") throw new InvalidOperationException("界面未识别");
+            Assert.Equal(2, verifier.Verifications);
+            return Task.CompletedTask;
+        }, verifier);
+        _plans.Save(Uid, Today, 0, [Mail("first"), Mail("second")], "user");
+        var run = _plans.Submit(runs, Uid, Today, 1, null, new(), 1).Snapshot!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (runs.HasActiveRun) await Task.Delay(20, timeout.Token);
+        var completed = runs.GetRun(run.RunId)!;
+        Assert.Equal("plan_step_failed", completed.ErrorCode);
+        Assert.Equal(["failed", "succeeded"], completed.Steps!.Select(s => s.State));
+        Assert.Equal("邮件检查流程已完成，领取结果未核验", completed.Steps![1].Detail);
+    }
+
+    private sealed class RecordingVerifier : IGameUidVerifier
+    {
+        public int Verifications { get; private set; }
+        public Task VerifyAsync(string uid, CancellationToken ct)
+        {
+            Assert.Equal(Uid, uid);
+            Verifications++;
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task UidVerifierResetsAfterEmptyReadAndAcceptsIntMaxValue()
+    {
+        int[] values = [int.MaxValue, 0, int.MaxValue, int.MaxValue];
+        var seen = 0;
+        var verifier = new MainUiGameUidVerifier(() => values[seen++]);
+        await verifier.VerifyAsync(Uid, CancellationToken.None);
+        Assert.Equal(4, seen);
+    }
+
+
+    [Fact]
+    public void ParameterSourceUsesTaskConfigWordingNotOneDragonBridge()
+    {
+        Assert.Equal("任务配置：daily。", PlanService.Source(PlanService.Builtin, "auto_domain", "daily"));
+        Assert.Equal("任务配置：待选择。", PlanService.Source(PlanService.Builtin, "auto_domain", null));
+        Assert.Equal("原生任务及其独立配置", PlanService.Source(PlanService.Builtin, "claim_mail", "daily"));
+        Assert.DoesNotContain("一条龙", PlanService.Source(PlanService.Builtin, "auto_domain", "daily"));
+        Assert.DoesNotContain("沿用", PlanService.Source(PlanService.Builtin, "auto_domain", "daily"));
+    }
+
+    [Fact]
+    public void SavePlanCanBindTemplateNameWithoutImportOverwrite()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "User", "OneDragon"));
+        File.WriteAllText(Path.Combine(_root, "User", "OneDragon", "daily.json"),
+            """{"TaskEnabledList":{"a":true},"TaskOrder":["a"],"TaskDefinitions":{"a":"领取邮件"}}""");
+        var pot = new AgentPlanStep("pot", "one_dragon_builtin", "claim_serenitea_pot_rewards", "领取尘歌壶奖励", true);
+        var saved = _plans.Save(Uid, Today, 0, [Mail(), pot], "user", template: "daily");
+        Assert.Equal("daily", saved.TemplateName);
+        Assert.Equal(2, saved.Steps.Length);
+        Assert.Equal("daily", _plans.Preflight(Uid, Today).Plan.TemplateName);
+
+        var cleared = _plans.Save(Uid, Today, saved.PlanRevision, [Mail()], "user", template: "");
+        Assert.Null(cleared.TemplateName);
+        Assert.Empty(_plans.Preflight(Uid, Today).Assets);
+    }
+
+    [Fact]
+    public void FreezeSkipsMissingTemplateWhenNoEnabledStepNeedsIt()
+    {
+        _plans.Save(Uid, Today, 0, [Mail()], "user", template: "missing-template");
+        Assert.Empty(_plans.Preflight(Uid, Today).Assets);
+    }
+
+    [Fact]
+    public void InvalidPlanJsonBecomesPlanExceptionInsteadOfCrash()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "User", "Plans", Uid));
+        File.WriteAllText(Path.Combine(_root, "User", "Plans", Uid, $"{Today}.json"), "null");
+        var ex = Assert.Throws<PlanException>(() => _plans.Get(Uid, Today));
+        Assert.Equal("invalid_plan_file", ex.Code);
+    }
+
+    [Fact]
+    public async Task InnerTaskCanceledExceptionMarksStepFailedNotPlanCancelled()
+    {
+        using var semaphore = new SemaphoreSlim(1, 1);
+        var runs = TestRuns(semaphore, (_, _) => throw new TaskCanceledException("inner timeout"));
+        _plans.Save(Uid, Today, 0, [Mail()], "user");
+        var run = _plans.Submit(runs, Uid, Today, 1, null, new(), 1).Snapshot!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (runs.HasActiveRun) await Task.Delay(20, timeout.Token);
+        var completed = runs.GetRun(run.RunId)!;
+        Assert.Equal("failed", completed.State);
+        Assert.Equal("plan_step_failed", completed.ErrorCode);
+        Assert.Equal(["failed"], completed.Steps!.Select(s => s.State));
+        Assert.Equal("step_cancelled", completed.Steps![0].ErrorCode);
+    }
+
+    [Fact]
+    public async Task PlanGroupLoadsFrozenManifestAndEntryAndRecordsProjectFailure()
+    {
+        using var semaphore = new SemaphoreSlim(1, 1);
+        var gameReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        SeedMinimalScriptGroup("demo");
+        _plans.Save(Uid, Today, 0, [new AgentPlanStep("g1", "script_group", "demo", "demo", true)], "user");
+
+        var runs = new AgentRunService(
+            getInstallRoot: () => _root,
+            taskSemaphore: semaphore,
+            executor: (_, _) => Task.CompletedTask,
+            uidVerifier: new TestVerifier(),
+            planProjectExecutor: async (project, ct) =>
+            {
+                await gameReady.Task.WaitAsync(ct);
+                Assert.Equal("demo", project.Project!.Manifest.Name);
+                Assert.Equal("// demo", await project.Project.LoadCode(ct));
+                throw new InvalidOperationException("project boom");
+            });
+
+        var submit = _plans.Submit(runs, Uid, Today, 1, null, new(), 1);
+        Assert.True(submit.Success, submit.ErrorMessage);
+        Asset("JsScript/demo/manifest.json", "{}");
+        Asset("JsScript/demo/main.js", "// changed after submit");
+        gameReady.SetResult();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (runs.HasActiveRun) await Task.Delay(20, timeout.Token);
+        var completed = runs.GetRun(submit.Snapshot!.RunId)!;
+        Assert.Equal("failed", completed.State);
+        Assert.Equal("plan_step_failed", completed.ErrorCode);
+        Assert.Equal("failed", completed.Steps!.Single().State);
+        Assert.Equal("project boom", completed.Steps!.Single().Detail);
+    }
+
+    [Fact]
+    public async Task PlanGroupExecutorHonoursStopRunCancellation()
+    {
+        using var semaphore = new SemaphoreSlim(1, 1);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        SeedMinimalScriptGroup("demo");
+        _plans.Save(Uid, Today, 0, [new AgentPlanStep("g1", "script_group", "demo", "demo", true)], "user");
+
+        var runs = new AgentRunService(
+            getInstallRoot: () => _root,
+            taskSemaphore: semaphore,
+            executor: (_, _) => Task.CompletedTask,
+            uidVerifier: new TestVerifier(),
+            planProjectExecutor: async (project, ct) =>
+            {
+                Assert.NotNull(project.Project);
+                entered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            });
+
+        var submit = _plans.Submit(runs, Uid, Today, 1, null, new(), 1);
+        Assert.True(submit.Success, submit.ErrorMessage);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var stopped = await runs.StopRunAsync(submit.Snapshot!.RunId);
+        Assert.Equal("cancelled", stopped!.State);
+    }
+
+    [Fact]
+    public void PlanScriptGroupRunnerRejectsEnabledShellProjects()
+    {
+        var projects = new[]
+        {
+            new Core.Script.Group.ScriptGroupProject("shell", "", "Shell") { Status = "Enabled", RunNum = 1 }
+        };
+        var ex = Assert.Throws<AgentTaskFailureException>(() =>
+            PlanScriptGroupRunner.RequireEnabledProjects(projects, "demo"));
+        Assert.Equal("unsupported_shell_project", ex.ErrorCode);
+    }
+
+    [Fact]
+    public void BossProgressKeepsConcurrentOrderAndDoesNotOverwriteChangedSettings()
+    {
+        var settings = new OfflineBoardSettings();
+        settings.OneDragon.AutoBossTotalRunCountLimit = 4;
+        var initial = settings.Serialize();
+        var boss = new AgentPlanStep("boss", PlanService.Builtin, "auto_boss", "首领讨伐", true,
+            OfflineSettingsJson: initial);
+        var plan = _plans.Save(Uid, Today, 0, [boss, Mail()], "user");
+        _plans.Save(Uid, Today, 1, [Mail(), boss], "user");
+        settings.OneDragon.AutoBossCompletedRunCount = 1;
+        Assert.True(_plans.TrySaveBossProgress(plan, boss.StepId, initial, settings.Serialize()));
+        Assert.False(_plans.TrySaveBossProgress(plan, boss.StepId, initial, initial));
+        var saved = _plans.Get(Uid, Today)!;
+        Assert.Equal("mail", saved.Steps[0].StepId);
+        Assert.Equal(3, saved.PlanRevision);
+        Assert.Equal(1, OfflineBoardSettings.Load(saved.Steps[1].OfflineSettingsJson).OneDragon.AutoBossCompletedRunCount);
+    }
+
+    [Fact]
+    public void CompletionSkipUsesOnlyRecordsForThatUid()
+    {
+        var group = Core.Script.Group.ScriptGroup.FromJson("""
+            {"Name":"demo","Projects":[{"Name":"route","Type":"Pathing"}]}
+            """);
+        var rule = group.Config.PathingConfig.TaskCompletionSkipRuleConfig;
+        rule.Enable = true;
+        rule.SkipPolicy = "SameNameSkipPolicy";
+        rule.BoundaryTime = -1;
+        rule.LastRunGapSeconds = 600;
+        var records = new List<GameTask.LogParse.DailyExecutionRecord>
+        {
+            new() { ExecutionRecords =
+            [
+                new() { AccountUid = Uid, Type = "Pathing", ProjectName = "route", IsSuccessful = true, EndTime = DateTime.Now }
+            ] }
+        };
+        var project = group.Projects.Single();
+        Assert.True(GameTask.LogParse.ExecutionRecordStorage.IsSkipTask(project, out _, records, Uid));
+        Assert.False(GameTask.LogParse.ExecutionRecordStorage.IsSkipTask(project, out _, records, "100000001"));
+        Assert.False(GameTask.LogParse.ExecutionRecordStorage.IsSkipTask(project, out _, records));
+    }
+
+    [Fact]
+    public void AccountRosterStripsLegacyCredentialsWithoutLosingNotes()
+    {
+        var path = Asset("Plans/accounts.json", """
+            {"2147483647":{"note":"main","password":"synthetic-secret","login":"synthetic-login"},"100000001":"alt"}
+            """);
+        Assert.Equal(["alt", "main"], _plans.AccountRoster().Select(account => account.Note));
+        var sanitized = File.ReadAllText(path);
+        Assert.DoesNotContain("synthetic-secret", sanitized);
+        Assert.DoesNotContain("synthetic-login", sanitized);
+        Assert.DoesNotContain("password", sanitized);
+    }
+
+    [Fact]
+    public void AddingDomainStepUsesBoundTemplateThroughSaveAndPreflight()
+    {
+        var template = Asset("OneDragon/daily.json", """{"DomainName":"测试秘境","PartyName":"测试队伍"}""");
+        _plans.Save(Uid, Today, 0, [Mail()], "user", template: "daily");
+        var viewModel = new TargetBoardViewModel(_plans, runs: null, config: null);
+        viewModel.OpenOfflinePreview();
+        viewModel.AddEntries(viewModel.Entries.Where(entry => entry.EntryRef is "auto_domain").ToArray());
+        var steps = viewModel.Steps.Select(row => row.Value).ToArray();
+        var newStep = Assert.Single(steps, step => step.EntryRef == "auto_domain");
+        File.WriteAllText(template, "{}");
+
+        viewModel.SaveCommand.Execute(null);
+        Assert.False(viewModel.Dirty);
+        var saved = _plans.Get(Uid, Today)!;
+        var input = _plans.Preflight(Uid, Today);
+        Assert.Equal(saved.PlanRevision, input.Plan.PlanRevision);
+        Assert.Equal("测试秘境", input.StepSettings[newStep.StepId].OneDragon.DomainName);
+        Assert.Equal("测试队伍", input.StepSettings[newStep.StepId].OneDragon.PartyName);
+        Assert.Null(input.Template);
+    }
+
+    [Fact]
+    public void AddingSameTaskCopiesItsEditedSettingsWithoutSharingThem()
+    {
+        var settings = new OfflineBoardSettings();
+        settings.OneDragon.MinResinToKeep = 20;
+        var craft = new AgentPlanStep("craft", PlanService.Builtin, "craft_resin", "合成树脂", true,
+            OfflineSettingsJson: settings.Serialize());
+        _plans.Save(Uid, Today, 0, [craft], "user");
+        var viewModel = new TargetBoardViewModel(_plans, runs: null, config: null);
+        viewModel.OpenOfflinePreview();
+        viewModel.Steps[0].SelectedConfig!.MinResinToKeep = 40;
+        viewModel.AddEntries(viewModel.Entries.Where(entry => entry.EntryRef is "craft_resin").ToArray());
+        Assert.Equal(40, viewModel.Steps[1].SelectedConfig!.MinResinToKeep);
+        viewModel.Steps[1].SelectedConfig!.MinResinToKeep = 60;
+        Assert.Equal(40, viewModel.Steps[0].SelectedConfig!.MinResinToKeep);
+    }
+
+    [Fact]
+    public void AddingTasksWithMissingBoundTemplateDoesNotPartiallyChangePlan()
+    {
+        _plans.Save(Uid, Today, 0, [Mail()], "user", template: "removed");
+        var viewModel = new TargetBoardViewModel(_plans, runs: null, config: null);
+        viewModel.OpenOfflinePreview();
+        viewModel.AddEntries(viewModel.Entries.Where(entry => entry.EntryRef is "claim_mail" or "auto_domain").ToArray());
+
+        Assert.Single(viewModel.Steps);
+        Assert.False(viewModel.Dirty);
+        Assert.Contains("template_not_found", viewModel.Status);
+    }
+
+    [Fact]
+    public void PreflightFreezesDifferentSettingsPerStepWithoutReadingOldTemplate()
+    {
+        var settings = new OfflineBoardSettings();
+        settings.OneDragon.MinResinToKeep = 20;
+        var first = new AgentPlanStep("a", PlanService.Builtin, "craft_resin", "合成树脂", true,
+            OfflineSettingsJson: settings.Serialize());
+        settings.OneDragon.MinResinToKeep = 40;
+        var second = first with { StepId = "b", OfflineSettingsJson = settings.Serialize() };
+        _plans.Save(Uid, Today, 0, [first, second], "user", template: "removed");
+        var input = _plans.Preflight(Uid, Today);
+        Assert.Null(input.Template);
+        Assert.Equal(20, input.StepSettings["a"].OneDragon.MinResinToKeep);
+        Assert.Equal(40, input.StepSettings["b"].OneDragon.MinResinToKeep);
+        Assert.Equal(2, input.Assets.Count(asset => asset.Kind == "step_settings"));
+    }
+
+    [Fact]
+    public async Task LivePlanStartsAtSavedStepAndDoesNotPreflightEarlierSteps()
+    {
+        using var semaphore = new SemaphoreSlim(1);
+        var entered = new List<string>();
+        var runs = TestRuns(semaphore, (step, _) => { entered.Add(step.StepId); return Task.CompletedTask; });
+        var before = new AgentPlanStep("before", PlanService.Group, "missing", "旧任务", true);
+        _plans.Save(Uid, Today, 0, [before, Mail()], "user", offlineNextStepId: "mail");
+        var plan = _plans.Get(Uid, Today)!;
+        Assert.Equal("mail", plan.OfflineNextStepId);
+        var submitted = _plans.Submit(runs, Uid, Today, plan.PlanRevision, null, new(), 1);
+        Assert.True(submitted.Success);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (runs.HasActiveRun) await Task.Delay(20, timeout.Token);
+        Assert.Equal(["mail"], entered);
+        Assert.Equal(["skipped_before_start", "succeeded"], runs.GetRun(submitted.Snapshot!.RunId)!.Steps!.Select(step => step.State));
+    }
+
+    [Fact]
+    public void CatalogExcludesGroupsWithEnabledShellAndBusySkipsPreflight()
+    {
+        Asset("ScriptGroup/blocked.json", """
+            {"Projects":[{"Type":"Shell","Status":"Enabled","RunNum":1}]}
+            """);
+        Asset("ScriptGroup/allowed.json", """
+            {"Projects":[{"Type":"Shell","Status":"Disabled","RunNum":1}]}
+            """);
+        Assert.Equal(["allowed"], _plans.Catalog().Entries.Where(entry => entry.DriverType == PlanService.Group).Select(entry => entry.EntryRef));
+        using var semaphore = new SemaphoreSlim(0, 1);
+        var runs = TestRuns(semaphore, (_, _) => Task.CompletedTask);
+        Assert.Equal("task_busy", _plans.Submit(runs, Uid, Today, 0, null, new(), 1).ErrorCode);
+        semaphore.Release();
+        Assert.Equal("plan_not_found", Assert.Throws<PlanException>(() => _plans.Submit(runs, Uid, Today, 0, null, new(), 1)).Code);
+        Assert.Equal(1, semaphore.CurrentCount);
+    }
+
+    [Fact]
+    public async Task PlanGroupSkipsIneligibleProjectsAndChecksWelkinOncePerEligibleProject()
+    {
+        var played = new List<string>();
+        var checks = 0;
+        var blocked = new Core.Script.Group.ScriptGroupProject("blocked", "", "KeyMouse") { RunNum = 2 };
+        var allowed = new Core.Script.Group.ScriptGroupProject("allowed", "", "KeyMouse") { RunNum = 3 };
+        var runner = new PlanScriptGroupRunner(
+            (project, _) => { played.Add(project.Name); return Task.CompletedTask; },
+            project => project.Name == "blocked",
+            _ => { checks++; return Task.CompletedTask; },
+            delayBetweenProjects: false);
+
+        var result = await runner.RunAsync([blocked, allowed], "demo", CancellationToken.None);
+        Assert.Equal(["allowed", "allowed", "allowed"], played);
+        Assert.Equal(1, checks);
+        Assert.Equal(new PlanScriptGroupResult(3, 2), result);
+    }
+
+    private void SeedMinimalScriptGroup(string name)
+    {
+        Asset($"ScriptGroup/{name}.json",
+            $$"""{"Projects":[{"Type":"Javascript","FolderName":"{{name}}","Status":"Enabled","RunNum":1}]}""");
+        Asset($"JsScript/{name}/manifest.json", $$"""{"name":"{{name}}","version":"1","main":"main.js"}""");
+        Asset($"JsScript/{name}/main.js", "// demo");
+    }
+
+    private AgentRunService TestRuns(SemaphoreSlim semaphore, Func<AgentPlanStep,CancellationToken,Task> execute,
+        IGameUidVerifier? verifier = null) =>
+        new(getInstallRoot: () => _root, taskSemaphore: semaphore, executor: (_, _) => Task.CompletedTask,
+            uidVerifier: verifier ?? new TestVerifier(), planStepExecutor: execute);
+
+    private static AgentPlanStep Mail(string id = "mail") => new(id, "one_dragon_builtin", "claim_mail", "领取邮件", true);
+
+    private string Asset(string relative, string text, bool bom = false)
+    {
+        var path = Path.Combine(_root, "User", relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text, new UTF8Encoding(bom));
+        return path;
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
+
+    private sealed class TestClock : IServerTimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 5, 4, 0, 0, TimeSpan.FromHours(8));
+        public DateTimeOffset GetServerTimeNow() => Now;
+        public TimeSpan GetServerTimeOffset() => Now.Offset;
+    }
+
+    private sealed class TestVerifier : IGameUidVerifier
+    {
+        public Task VerifyAsync(string uid, CancellationToken ct)
+        {
+            Assert.Equal(Uid, uid);
+            return Task.CompletedTask;
+        }
+    }
+}

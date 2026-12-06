@@ -106,7 +106,11 @@ public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
         (DomainName == AutoDomainTask.TrainingGuideOption &&
          TrainingGuideCalculateRunsEnabled && TrainingGuideRewardRecognitionEnabled);
 
-    public AutoDomainParam(int domainRoundNum, string path) : base(null, null)
+    public AutoDomainParam(int domainRoundNum, string path)
+        : this(domainRoundNum, path, TaskContext.Instance().Config.AutoDomainConfig,
+            TaskContext.Instance().Config.AutoArtifactSalvageConfig.MaxArtifactStar) { }
+
+    internal AutoDomainParam(int domainRoundNum, string path, AutoDomainConfig config, string maxArtifactStar) : base(null, null)
     {
         DomainRoundNum = domainRoundNum;
         if (domainRoundNum == 0)
@@ -115,17 +119,19 @@ public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
         }
 
         CombatStrategyPath = path;
-        SetDefault();
+        SetDefault(config, maxArtifactStar);
     }
 
-    public void SetDefault()
+    public void SetDefault() => SetDefault(TaskContext.Instance().Config.AutoDomainConfig,
+        TaskContext.Instance().Config.AutoArtifactSalvageConfig.MaxArtifactStar);
+
+    private void SetDefault(AutoDomainConfig config, string maxArtifactStar)
     {
-        var config = TaskContext.Instance().Config.AutoDomainConfig;
         PartyName = config.PartyName;
         DomainName = config.DomainName;
         SundaySelectedValue = config.SundaySelectedValue;
         AutoArtifactSalvage = config.AutoArtifactSalvage;
-        MaxArtifactStar = TaskContext.Instance().Config.AutoArtifactSalvageConfig.MaxArtifactStar;
+        MaxArtifactStar = maxArtifactStar;
         ResinPriorityList = new List<string>(config.ResinPriorityList);
         OriginalResinUseCount = config.OriginalResinUseCount;
         CondensedResinUseCount = config.CondensedResinUseCount;

@@ -1,9 +1,10 @@
 ﻿[CmdletBinding()]
-param()
+param([string] $InstallRoot)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $outputDir = Join-Path $root 'BetterGenshinImpact/bin/x64/Release/net8.0-windows10.0.22621.0'
+if ($InstallRoot) { $outputDir = (Resolve-Path -LiteralPath $InstallRoot).Path }
 $bridgeExe = Join-Path $outputDir 'Automation/BetterGI.McpBridge.exe'
 
 if (-not (Test-Path -LiteralPath $bridgeExe)) {
@@ -83,7 +84,8 @@ try {
         throw "预期 installed_not_running，实际为 $($installedOffline.instance.state)"
     }
 
-    foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting', 'submit_run', 'get_run', 'stop_run') {
+    foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting', 'start_game', 'submit_run', 'get_run', 'stop_run',
+        'list_plan_templates', 'get_plan', 'import_plan', 'save_plan', 'preflight_plan', 'submit_plan', 'list_runs') {
         if ($installedOffline.tools -notcontains $requiredTool) {
             throw "随包桥接缺少预期 MCP 工具：$requiredTool"
         }

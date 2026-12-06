@@ -95,11 +95,13 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
 
     private List<ResinUseRecord> _resinPriorityListWhenSpecifyUse;
 
-    public AutoDomainTask(AutoDomainParam taskParam)
+    public AutoDomainTask(AutoDomainParam taskParam) : this(taskParam, TaskContext.Instance().Config.AutoDomainConfig) { }
+
+    internal AutoDomainTask(AutoDomainParam taskParam, AutoDomainConfig config)
     {
         _taskParam = taskParam;
         _guideCustomTargets = TrainingGuide.TrainingGuideCustomTargets.Parse(taskParam.TrainingTargetsJson);
-        _config = TaskContext.Instance().Config.AutoDomainConfig;
+        _config = config;
 
         if (AutoFightParam.ComboStrategyName.Equals(_taskParam.CombatStrategyPath))
         {
@@ -177,7 +179,11 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
 
     Task ISoloTask.Start(CancellationToken ct) => Start(ct);
 
-    public async Task<Dictionary<string, int>> Start(CancellationToken ct)
+    public Task<Dictionary<string, int>> Start(CancellationToken ct) => RunAsync(ct, requireCompletion: false);
+
+    internal Task<Dictionary<string, int>> RunInPlanAsync(CancellationToken ct) => RunAsync(ct, requireCompletion: true);
+
+    private async Task<Dictionary<string, int>> RunAsync(CancellationToken ct, bool requireCompletion)
     {
         using var predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiTree);
         _predictor = predictor;
@@ -221,6 +227,8 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
         try
         {
             // 复活重试
+            if (requireCompletion && _config.ReviveRetryCount <= 0)
+                throw new InvalidOperationException("秘境执行次数配置为零。");
             for (var i = 0; i < _config.ReviveRetryCount; i++)
             {
                 try
@@ -232,6 +240,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
                 }
                 catch (RetryException e)
                 {
+                    if (requireCompletion && i + 1 == _config.ReviveRetryCount) throw;
                     // 只有选择了秘境的时候才会重试
                     if (!string.IsNullOrEmpty(_taskParam.DomainName))
                     {
@@ -1026,7 +1035,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
             return;
         }
 
-        var s = TaskContext.Instance().Config.AutoDomainConfig.FightEndDelay;
+        var s = _config.FightEndDelay;
         if (s > 0)
         {
             Logger.LogInformation("战斗结束后等待 {Second} 秒", s);

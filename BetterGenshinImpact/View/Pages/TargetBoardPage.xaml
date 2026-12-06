@@ -1,0 +1,423 @@
+<Page x:Class="BetterGenshinImpact.View.Pages.TargetBoardPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:dd="urn:gong-wpf-dragdrop"
+      xmlns:i18n="clr-namespace:BetterGenshinImpact.Service.I18n"
+      xmlns:pages="clr-namespace:BetterGenshinImpact.View.Pages"
+      xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+      Title="目标看板"
+      FontFamily="{StaticResource TextThemeFontFamily}"
+      Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+    <Page.Resources>
+        <BooleanToVisibilityConverter x:Key="VisibleWhenTrue" />
+        <ContextMenu x:Key="PlanTaskMenu" x:Shared="False" DataContext="{Binding PlacementTarget, RelativeSource={RelativeSource Self}}">
+            <MenuItem Header="{i18n:T 添加任务}" Click="AddEntries_Click" />
+            <MenuItem Header="{i18n:T 移除}" Command="{Binding Tag.RemoveCommand}" CommandParameter="{Binding DataContext}" />
+            <Separator />
+            <MenuItem Header="{i18n:T 从此执行}" Command="{Binding Tag.MarkStartCommand}" CommandParameter="{Binding DataContext}" />
+            <MenuItem Header="{i18n:T 清除标记}" Command="{Binding Tag.ClearStartCommand}" />
+        </ContextMenu>
+    </Page.Resources>
+
+    <DockPanel>
+        <ui:TitleBar DockPanel.Dock="Top" Title="{i18n:T BetterGI · 每日编排离线预览}"
+                     Visibility="{Binding OfflinePreview, Converter={StaticResource VisibleWhenTrue}}" />
+        <Grid Margin="14,6,14,10">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid Margin="0,0,0,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <ui:Button Content="{i18n:T ‹ 目标看板}" Command="{Binding BackCommand}" Margin="0,0,0,2" Padding="6,2"
+                               HorizontalAlignment="Left" Visibility="{Binding Editing, Converter={StaticResource VisibleWhenTrue}}" />
+                    <ui:TextBlock FontTypography="Subtitle" Text="{Binding PageTitle}" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBlock Text="{i18n:T 离线预览 · 使用示例数据}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Visibility="{Binding OfflinePreview, Converter={StaticResource VisibleWhenTrue}}" />
+                    <ui:Button Content="{i18n:T 停止活动运行}" Command="{Binding StopCommand}"
+                               Visibility="{Binding IsLive, Converter={StaticResource VisibleWhenTrue}}" />
+                </StackPanel>
+            </Grid>
+            <TextBlock Grid.Row="1" Text="{Binding ActiveRunText}" TextWrapping="Wrap" Margin="0,0,0,4" Visibility="{Binding HasActiveRunText, Converter={StaticResource VisibleWhenTrue}}" />
+
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                <ScrollViewer.Style>
+                    <Style TargetType="ScrollViewer">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Editing}" Value="True">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </ScrollViewer.Style>
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,4" LastChildFill="True">
+                        <ui:Button DockPanel.Dock="Right"
+                                   Content="{i18n:T 添加账号}" Command="{Binding BeginAddAccountCommand}"
+                                   VerticalAlignment="Center" />
+                        <ui:TextBlock FontTypography="Subtitle" Text="{i18n:T 今日安排}"
+                                      VerticalAlignment="Center" />
+                    </DockPanel>
+                    <ItemsControl ItemsSource="{Binding Overview}" Margin="-5,0,-5,0">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <pages:BoardCardGrid PreferredCellWidth="298" BalanceRows="True" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <ui:Card Margin="5,0,5,10" Padding="16" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                                    <Grid>
+                                        <Button HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                Margin="0,-6,-6,0" Padding="6,2" MinWidth="28" MinHeight="24"
+                                                Cursor="Hand" ToolTip="{i18n:T 删除账号}"
+                                                Command="{Binding DataContext.AskDeleteAccountCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                CommandParameter="{Binding}"
+                                                Background="Transparent" BorderThickness="0"
+                                                Opacity="0.28">
+                                            <Button.Style>
+                                                <Style TargetType="Button">
+                                                    <Setter Property="Template">
+                                                        <Setter.Value>
+                                                            <ControlTemplate TargetType="Button">
+                                                                <Border x:Name="Chrome" Background="Transparent"
+                                                                        CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                                                    <TextBlock Text="×" FontSize="16" FontWeight="Light"
+                                                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                </Border>
+                                                                <ControlTemplate.Triggers>
+                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                        <Setter TargetName="Chrome" Property="Background" Value="#22000000" />
+                                                                        <Setter Property="Opacity" Value="0.85" />
+                                                                    </Trigger>
+                                                                </ControlTemplate.Triggers>
+                                                            </ControlTemplate>
+                                                        </Setter.Value>
+                                                    </Setter>
+                                                    <Setter Property="Opacity" Value="0.28" />
+                                                    <Style.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter Property="Opacity" Value="0.85" />
+                                                        </Trigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
+                                        <StackPanel Margin="0,0,22,0">
+                                            <ui:TextBlock FontTypography="BodyStrong" Text="{Binding AccountLabel}" />
+                                            <TextBlock Text="{Binding ConfigName}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Text="{Binding RunState}" Margin="0,4,0,0"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                            <ui:Button Content="{i18n:T 查看计划}" Margin="0,10,0,0"
+                                                       HorizontalAlignment="Left"
+                                                       Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                       CommandParameter="{Binding}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </ui:Card>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Grid Grid.Row="2" Visibility="{Binding Editing, Converter={StaticResource VisibleWhenTrue}}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <DockPanel LastChildFill="True" Margin="0,0,0,2">
+                    <WrapPanel DockPanel.Dock="Right">
+                        <ui:Button Margin="0,0,8,6" Content="{i18n:T 预检}" Command="{Binding PreflightCommand}"
+                                   Visibility="{Binding IsLive, Converter={StaticResource VisibleWhenTrue}}" />
+                        <ui:Button Margin="0,0,8,6" Content="{i18n:T 保存计划}" Command="{Binding SaveCommand}" Appearance="Primary" />
+                        <ui:Button Margin="0,0,8,6" Content="{i18n:T 开始执行}" Command="{Binding StartCommand}"
+                                   Visibility="{Binding IsLive, Converter={StaticResource VisibleWhenTrue}}" />
+                    </WrapPanel>
+                    <WrapPanel>
+                        <ComboBox Width="140" Margin="0,0,8,6" ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedUid}"
+                                  AutomationProperties.Name="{i18n:T 计划账号}" />
+                        <DatePicker Width="135" Margin="0,0,8,6" SelectedDate="{Binding SelectedDate}"
+                                    AutomationProperties.Name="{i18n:T 计划日期}" />
+                    </WrapPanel>
+                </DockPanel>
+
+                <TabControl Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" SelectedIndex="{Binding SelectedTab}">
+                    <TabItem Header="{i18n:T 计划与步骤}">
+                        <Grid Margin="0,4,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2.2*" MinWidth="210" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="3.8*" MinWidth="240" />
+                            </Grid.ColumnDefinitions>
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                                    <ui:TextBlock FontTypography="BodyStrong" Text="{i18n:T 执行顺序}" Margin="0,0,0,4" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <ui:Button Icon="{ui:SymbolIcon Play24}" Margin="0,0,8,0" Command="{Binding PreviewExecutionCommand}"
+                                                   Visibility="{Binding OfflinePreview, Converter={StaticResource VisibleWhenTrue}}"
+                                                   ToolTip="{i18n:T 预览执行顺序}" AutomationProperties.Name="{i18n:T 预览执行顺序}" />
+                                        <ui:Button x:Name="AddTaskButton" Icon="{ui:SymbolIcon Add24}" Margin="0,0,8,0" Click="AddEntries_Click"
+                                                   ToolTip="{i18n:T 添加任务}" AutomationProperties.Name="{i18n:T 添加任务}" />
+                                        <ui:Button Content="{i18n:T 保存配置}" Command="{Binding SaveConfigurationCommand}" Margin="0,0,8,0"
+                                                   ToolTip="{i18n:T 将当前任务、顺序、启停和设置保存到所选配置}" />
+                                        <ui:Button Content="{i18n:T 另存为配置}" Command="{Binding NewConfigurationCommand}" Margin="0,0,0,0"
+                                                   ToolTip="{i18n:T 把当前计划另存为一份新的配置}" />
+                                    </StackPanel>
+                                </StackPanel>
+                                <WrapPanel DockPanel.Dock="Bottom" Margin="0,7,0,0">
+                                    <ui:Button Content="{i18n:T 上移}" Margin="0,0,6,0" Command="{Binding MoveUpCommand}" CommandParameter="{Binding SelectedStep}" />
+                                    <ui:Button Content="{i18n:T 下移}" Margin="0,0,6,0" Command="{Binding MoveDownCommand}" CommandParameter="{Binding SelectedStep}" />
+                                    <ui:Button Content="{i18n:T 移除}" Command="{Binding RemoveCommand}" CommandParameter="{Binding SelectedStep}" />
+                                </WrapPanel>
+                                <ui:ListView ItemsSource="{Binding Steps}" SelectedItem="{Binding SelectedStep, Mode=TwoWay}"
+                                             dd:DragDrop.IsDragSource="True" dd:DragDrop.IsDropTarget="True"
+                                             dd:DragDrop.UseDefaultDragAdorner="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                    <ui:ListView.ItemContainerStyle>
+                                        <Style TargetType="ListViewItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName}" />
+                                            <Setter Property="Tag" Value="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ui:ListView}}" />
+                                            <Setter Property="ContextMenu" Value="{StaticResource PlanTaskMenu}" />
+                                        </Style>
+                                    </ui:ListView.ItemContainerStyle>
+                                    <ui:ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Margin="6,5">
+                                                <ui:FontIcon DockPanel.Dock="Left" Glyph="&#xe411;"
+                                                             Margin="0,0,8,0" ToolTip="{i18n:T 拖动排序}"
+                                                             Style="{StaticResource FaFontIconStyleForOneDragon}" />
+                                                <Ellipse DockPanel.Dock="Left" Width="9" Height="9" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                    <Ellipse.Style>
+                                                        <Style TargetType="Ellipse">
+                                                            <Setter Property="Fill" Value="{DynamicResource TextFillColorTertiaryBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsNextStep}" Value="True">
+                                                                    <Setter Property="Fill" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                                                                    <Setter Property="ToolTip" Value="{i18n:T 下次从这里执行}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Ellipse.Style>
+                                                </Ellipse>
+                                                <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                                                 AutomationProperties.Name="{Binding DisplayName}" VerticalAlignment="Center" />
+                                                <StackPanel Margin="0,0,10,0">
+                                                    <ui:TextBlock FontTypography="BodyStrong" Text="{Binding DisplayName}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{i18n:T 从此执行}" FontSize="12"
+                                                               Visibility="{Binding IsNextStep, Converter={StaticResource VisibleWhenTrue}}" />
+                                                    <TextBlock Text="{Binding SettingsSummary}" TextWrapping="Wrap"
+                                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ui:ListView.ItemTemplate>
+                                </ui:ListView>
+                            </DockPanel>
+                            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Margin="0,0,4,0">
+                                    <ui:TextBlock FontTypography="BodyStrong"
+                                                  Text="{Binding SelectedStep.DisplayName, FallbackValue=步骤设置}"
+                                                  Margin="0,0,0,6"
+                                                  Visibility="{Binding ShowStepEmptyState, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                    <Border Visibility="{Binding ShowStepEditor, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}">
+                                        <pages:OneDragonSettingsEditor
+                                            DataContext="{Binding SelectedStep}"
+                                            Section="{Binding Section, FallbackValue=none}"
+                                            SelectedConfig="{Binding SelectedConfig}" />
+                                    </Border>
+                                    <TextBlock Text="{Binding SelectedStep.PreviewDescription}" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                               Visibility="{Binding ShowStepEmptyState, Converter={StaticResource VisibleWhenTrue}, FallbackValue=Collapsed}" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </TabItem>
+                    <TabItem Header="{i18n:T 配置文件}">
+                        <Grid Margin="0,4,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2.2*" MinWidth="210" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="3.8*" MinWidth="240" />
+                            </Grid.ColumnDefinitions>
+                            <DockPanel>
+                                <ui:TextBlock DockPanel.Dock="Top" FontTypography="Subtitle" Text="{i18n:T 配置列表}" Margin="0,0,0,8" VerticalAlignment="Center" />
+                                <ui:ListView ItemsSource="{Binding Configurations}" SelectedItem="{Binding SelectedConfiguration, Mode=TwoWay}"
+                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                             AutomationProperties.Name="{i18n:T 配置列表}">
+                                    <ui:ListView.ItemContainerStyle>
+                                        <Style TargetType="ListViewItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                                        </Style>
+                                    </ui:ListView.ItemContainerStyle>
+                                    <ui:ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Margin="6,5">
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                                    <StackPanel.Style>
+                                                        <Style TargetType="StackPanel">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListViewItem}}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </StackPanel.Style>
+                                                    <ui:Button Margin="0,0,4,0" Icon="{ui:SymbolIcon Edit24}" Padding="6,2"
+                                                               Command="{Binding DataContext.RenameConfigurationCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                               ToolTip="{i18n:T 重命名配置}" AutomationProperties.Name="{i18n:T 重命名配置}" />
+                                                    <ui:Button Margin="0,0,4,0" Icon="{ui:SymbolIcon Delete24}" Padding="6,2"
+                                                               Command="{Binding DataContext.DeleteConfigurationCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                               ToolTip="{i18n:T 删除配置}" AutomationProperties.Name="{i18n:T 删除配置}" />
+                                                    <ui:Button Content="{i18n:T 应用}" Padding="8,2"
+                                                               Command="{Binding DataContext.ApplyConfigurationCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                               ToolTip="{i18n:T 将所选配置套到当前计划}" AutomationProperties.Name="{i18n:T 应用}" />
+                                                </StackPanel>
+                                                <StackPanel>
+                                                    <ui:TextBlock FontTypography="BodyStrong" Text="{Binding Name}" TextWrapping="Wrap" />
+                                                    <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                                                        <TextBlock.Text>
+                                                            <Binding Path="Steps.Length" StringFormat="{}{0} 个任务" />
+                                                        </TextBlock.Text>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ui:ListView.ItemTemplate>
+                                </ui:ListView>
+                            </DockPanel>
+                                                        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Margin="0,0,8,0">
+                                    <ui:TextBlock FontTypography="Subtitle" Text="{Binding SelectedConfiguration.Name, FallbackValue=配置详情}" Margin="0,0,0,8" />
+                                    <ItemsControl ItemsSource="{Binding SelectedConfiguration.Steps}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap" Margin="0,3" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </TabItem>
+                    <TabItem Header="{i18n:T 最近运行}" Visibility="{Binding IsLive, Converter={StaticResource VisibleWhenTrue}}">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="0,12,0,0">
+                                <TextBlock Text="{Binding RunSummary}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <ItemsControl ItemsSource="{Binding RunSteps}" Margin="0,8,0,0">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <ui:Card Margin="0,0,0,7">
+                                                <StackPanel>
+                                                    <ui:TextBlock FontTypography="BodyStrong" Text="{Binding DisplayName}" />
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding State}" Margin="0,0,8,0" />
+                                                        <TextBlock Text="{Binding Duration}" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </ui:Card>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <ItemsControl ItemsSource="{Binding AssetChanges}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,4" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+                </TabControl>
+                <Popup x:Name="AddTaskPopup" Placement="Bottom" PlacementTarget="{Binding ElementName=AddTaskButton}"
+                       AllowsTransparency="True" PopupAnimation="Fade" StaysOpen="False">
+                    <Border Background="{DynamicResource ApplicationBackgroundBrush}"
+                            BorderBrush="{DynamicResource SystemAccentColorPrimaryBrush}" BorderThickness="1" CornerRadius="8">
+                        <StackPanel Width="294" Margin="14">
+                            <ui:TextBlock Text="{i18n:T 选择要添加的任务（可多选）}" FontTypography="BodyStrong"
+                                          HorizontalAlignment="Center" Margin="0,0,0,8" />
+                            <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl x:Name="TaskChoices">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <CheckBox Content="{Binding Label}" IsChecked="{Binding IsChecked, Mode=TwoWay}" Margin="4,5"
+                                                      Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
+                                <ui:Button Content="{i18n:T 确认}" Width="70" Margin="0,0,8,0" Click="ConfirmEntries_Click" />
+                                <ui:Button Content="{i18n:T 取消}" Width="70" Click="CancelEntries_Click" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </Popup>
+            </Grid>
+            <Grid Grid.RowSpan="3" Panel.ZIndex="100"
+                  Visibility="{Binding ShowAddAccount, Converter={StaticResource VisibleWhenTrue}}">
+                <Border Background="#99000000" />
+                <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="360" MaxWidth="360"
+                        Background="{DynamicResource ApplicationBackgroundBrush}"
+                        BorderBrush="{DynamicResource SystemAccentColorPrimaryBrush}"
+                        BorderThickness="1" CornerRadius="10" Padding="18">
+                    <StackPanel>
+                        <ui:TextBlock Text="{i18n:T 添加账号}" FontTypography="BodyStrong" Margin="0,0,0,4" />
+                        <TextBlock Text="{i18n:T 备注（显示名称）}" Margin="0,0,0,4"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <ui:TextBox Text="{Binding NewNote, UpdateSourceTrigger=PropertyChanged}"
+                                    PlaceholderText="{i18n:T 例如：大号}" Margin="0,0,0,10" />
+                        <TextBlock Text="{i18n:T UID}" Margin="0,0,0,4"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <ui:TextBox Text="{Binding NewUid, UpdateSourceTrigger=PropertyChanged}"
+                                    PlaceholderText="{i18n:T 9 至 10 位完整 UID}" Margin="0,0,0,10" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <ui:Button Content="{i18n:T 确认}" Width="70" Margin="0,0,8,0"
+                                       Command="{Binding ConfirmAddAccountCommand}" />
+                            <ui:Button Content="{i18n:T 取消}" Width="70"
+                                       Command="{Binding CancelAddAccountCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+            <Grid Grid.RowSpan="3" Panel.ZIndex="100"
+                  Visibility="{Binding ShowDeleteAccount, Converter={StaticResource VisibleWhenTrue}}">
+                <Border Background="#99000000" />
+                <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="360" MaxWidth="360"
+                        Background="{DynamicResource ApplicationBackgroundBrush}"
+                        BorderBrush="{DynamicResource SystemAccentColorPrimaryBrush}"
+                        BorderThickness="1" CornerRadius="10" Padding="18">
+                    <StackPanel>
+                        <ui:TextBlock Text="{i18n:T 删除账号}" FontTypography="BodyStrong" Margin="0,0,0,10" />
+                        <TextBlock TextWrapping="Wrap" Margin="0,0,0,14">
+                            <Run Text="{i18n:T 确定从名册中删除}" />
+                            <Run Text=" " />
+                            <Run Text="{Binding DeleteAccountLabel}" FontWeight="SemiBold" />
+                            <Run Text="{i18n:T ？此操作不会启动游戏，仅移除看板账号。}" />
+                        </TextBlock>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <ui:Button Content="{i18n:T 删除}" Width="70" Margin="0,0,8,0"
+                                       Appearance="Danger"
+                                       Command="{Binding ConfirmDeleteAccountCommand}" />
+                            <ui:Button Content="{i18n:T 取消}" Width="70"
+                                       Command="{Binding CancelDeleteAccountCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
+    </DockPanel>
+</Page>

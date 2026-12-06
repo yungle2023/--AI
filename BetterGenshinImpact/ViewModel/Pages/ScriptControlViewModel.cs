@@ -117,6 +117,40 @@ public partial class ScriptControlViewModel : ViewModel
     }
 
     [RelayCommand]
+    private void AddBackpackScannerGroup()
+    {
+        const string folder = "BackpackScanner";
+        const string groupName = "背包扫描（BackpackScanner）";
+        var existing = ScriptGroups.FirstOrDefault(group => group.Name == groupName);
+        if (existing is not null)
+        {
+            SelectedScriptGroup = existing;
+            return;
+        }
+
+        var manifestPath = Path.Combine(Global.ScriptPath(), folder, "manifest.json");
+        if (!File.Exists(manifestPath))
+        {
+            Toast.Warning("请先在脚本仓库安装 BackpackScanner。");
+            return;
+        }
+
+        ScriptGroup group = new() { Name = groupName };
+        try
+        {
+            group.AddProject(new ScriptGroupProject(new ScriptProject(folder)) { Index = 1 });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "加载 BackpackScanner 失败");
+            Toast.Warning("无法加载 BackpackScanner，请检查脚本安装。");
+            return;
+        }
+        ScriptGroups.Add(group);
+        SelectedScriptGroup = group;
+    }
+
+    [RelayCommand]
     private void ClearTasks()
     {
         // 确认？

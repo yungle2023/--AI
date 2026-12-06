@@ -74,7 +74,7 @@ public class GoToCraftingBenchTask
         Logger.LogInformation("→ {Name} 结束", Name);
     }
 
-    public async Task GoCraftResinOnce(string country, CancellationToken ct)
+    public async Task GoCraftResinOnce(string country, CancellationToken ct, OneDragonFlowConfig? template = null)
     {
          // 1. 走到合成台并交互
         await GoToCraftingBenchOnce(country, ct);
@@ -86,7 +86,8 @@ public class GoToCraftingBenchTask
         
         if (resin.IsExist())
         {
-            InitConfigList();
+            if (template is null) InitConfigList();
+            else SelectedConfig = template;
             // 3. 点击合成树脂
             if (SelectedConfig?.MinResinToKeep > 0){//开关判断，填写的数量大于0时启用 SelectedConfig.MinResinToKeep
                 var fragileResinCount = 0;

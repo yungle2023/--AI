@@ -4,9 +4,13 @@
 
 每份 ADR 建议记录：背景、备选方案、决策结果，以及取舍原因。
 
-## 文档列表
+## 模块化新版当前决议
 
-- [Pulonia 任务系统设计总览与开发计划](automation-system.md)
+- [Step 4A 与上游 Pulonia 的关系](agent/plan-pulonia-boundary.md)记录当前计划归属、步骤标识与运行输入的边界。
+
+## 上游设计与其他架构记录
+
+- [Pulonia 任务系统设计总览与开发计划](automation-system.md) · 上游 0.67.0 设计参考，实施暂缓
 - [BetterGI 多实例命名管道协议](multi-instance-ipc.md)
 - [BetterGI 输入层 InputHub 设计](input-hub.md)
 - [遮罩窗口（MaskWindow）统一设计](mask-window.md)

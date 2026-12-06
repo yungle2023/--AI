@@ -1,4 +1,4 @@
-<ui:FluentWindow x:Class="BetterGenshinImpact.View.MainWindow"
+﻿<ui:FluentWindow x:Class="BetterGenshinImpact.View.MainWindow"
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
@@ -97,13 +97,11 @@
                     </ui:NavigationViewItem.Icon>
                 </ui:NavigationViewItem>
 
-                <!--<ui:NavigationViewItemSeparator />-->
-
-                <ui:NavigationViewItem Content="{i18n:T 一条龙}"
+                <ui:NavigationViewItem Content="{i18n:T 目标看板}"
                                        NavigationCacheMode="Enabled"
-                                       TargetPageType="{x:Type pages:OneDragonFlowPage}">
+                                       TargetPageType="{x:Type pages:TargetBoardPage}">
                     <ui:NavigationViewItem.Icon>
-                        <ui:SymbolIcon Symbol="AnimalTurtle24" />
+                        <ui:SymbolIcon Symbol="Board24" />
                     </ui:NavigationViewItem.Icon>
                 </ui:NavigationViewItem>
 

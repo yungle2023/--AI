@@ -16,7 +16,7 @@ namespace BetterGI.McpBridge;
 /// </summary>
 [McpServerToolType]
 [SupportedOSPlatform("windows")]
-public sealed class BridgeMcpTools
+public sealed partial class BridgeMcpTools
 {
     private readonly AgentPipeClient _pipeClient;
 
@@ -95,9 +95,9 @@ public sealed class BridgeMcpTools
         }, cancellationToken);
 
     [McpServerTool(Name = "get_run", ReadOnly = true)]
-    [Description("按 runId 查询 BetterGI 独立任务运行的实时状态或持久化历史结果（starting / running / stopping / succeeded / cancelled / failed）。")]
+    [Description("按 runId 查询 BetterGI 独立任务或账号计划运行的实时状态或持久化历史结果（starting / running / stopping / succeeded / cancelled / failed）。")]
     public Task<string> GetRunAsync(
-        [Description("submit_run 返回的运行标识 runId。")] string runId,
+        [Description("submit_run 或 submit_plan 返回的运行标识 runId。")] string runId,
         CancellationToken cancellationToken = default)
         => SendRunAsync(AgentOperations.GetRun, new
         {
@@ -106,7 +106,7 @@ public sealed class BridgeMcpTools
         }, cancellationToken);
 
     [McpServerTool(Name = "stop_run")]
-    [Description("按 runId 请求停止对应的 BetterGI 独立任务运行。仅当该 runId 正在运行时触发取消并流转为 stopping / cancelled；若已结束则幂等返回其真实终态。")]
+    [Description("按 runId 请求停止对应的 BetterGI 独立任务或账号计划运行。仅当该 runId 正在运行时触发取消并流转为 stopping / cancelled；若已结束则幂等返回其真实终态。")]
     public Task<string> StopRunAsync(
         [Description("要停止的运行标识 runId。")] string runId,
         CancellationToken cancellationToken = default)

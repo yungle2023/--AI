@@ -16,6 +16,10 @@
 		<DebugType>embedded</DebugType>
 	</PropertyGroup>
 
+    <PropertyGroup Condition="'$(BoardPreviewBuild)' == 'true'">
+        <DefineConstants>$(DefineConstants);BOARD_PREVIEW</DefineConstants>
+    </PropertyGroup>
+
 <!--	<ItemGroup>
 		<None Remove="Assets\Images\*.jpg" />
 		<None Remove="Assets\Images\*" />

@@ -1,0 +1,538 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Collections.ObjectModel;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Threading;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Service;
+using BetterGenshinImpact.Service.Agent;
+using BetterGenshinImpact.View.Windows;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Newtonsoft.Json;
+
+namespace BetterGenshinImpact.ViewModel.Pages;
+
+public partial class TargetBoardViewModel : ViewModel
+{
+    private readonly PlanService _plans;
+    private readonly AgentRunService? _runs;
+    private readonly ConfigService? _config;
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private AgentAccountPlan? _plan;
+    private string? _planId;
+    private AgentRunSnapshot? _latest;
+    private bool _overviewStale;
+    private string? _overviewDay;
+
+    [ObservableProperty] private string _newUid = "";
+    [ObservableProperty] private string _newNote = "";
+    [ObservableProperty] private bool _showAddAccount;
+    [ObservableProperty] private bool _showDeleteAccount;
+    [ObservableProperty] private string _deleteAccountLabel = "";
+    private string? _deleteUid;
+    [ObservableProperty] private string[] _accounts = [];
+    [ObservableProperty] private AgentPlanEntry[] _entries = [];
+    [ObservableProperty] private string? _selectedUid;
+    [ObservableProperty] private DateTime? _selectedDate;
+    [ObservableProperty] private bool _editing;
+    [ObservableProperty] private string _heading = "";
+    [ObservableProperty] private int _selectedTab;
+    [ObservableProperty] private string _status = "";
+    [ObservableProperty] private string _runSummary = "暂无运行记录";
+    [ObservableProperty] private string _activeRunText = "";
+    [ObservableProperty] private string[] _assetChanges = [];
+    [ObservableProperty] private PlanRunStepRow[] _runSteps = [];
+    [ObservableProperty] private PlanOverviewRow[] _overview = [];
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedStep))]
+    private PlanStepRow? _selectedStep;
+
+    public bool HasSelectedStep => SelectedStep is not null;
+    public bool HasActiveRunText => !string.IsNullOrWhiteSpace(ActiveRunText);
+    public bool ShowStepEditor => SelectedStep is { HasEditor: true };
+    public bool ShowStepEmptyState => HasSelectedStep && !ShowStepEditor;
+
+    partial void OnSelectedStepChanged(PlanStepRow? value)
+    {
+        OnPropertyChanged(nameof(ShowStepEditor));
+        OnPropertyChanged(nameof(ShowStepEmptyState));
+    }
+
+    partial void OnActiveRunTextChanged(string value) => OnPropertyChanged(nameof(HasActiveRunText));
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
+    private bool _dirty;
+
+    public ObservableCollection<PlanStepRow> Steps { get; } = [];
+    public string ServerDay => $"游戏日按 UTC{(_plans.ServerOffset < TimeSpan.Zero ? "-" : "+")}{_plans.ServerOffset.Duration():hh\\:mm} 04:00 切换";
+    private long Revision => _plan?.PlanRevision ?? 0;
+    private string? Day => SelectedDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+
+    public TargetBoardViewModel(PlanService plans, AgentRunService? runs, ConfigService? config)
+    {
+        _plans = plans;
+        _runs = runs;
+        _config = config;
+        Steps.CollectionChanged += (_, _) =>
+        {
+            if (!_loadingRows) MarkDirty();
+        };
+        InitializeStepEditor();
+        _plans.Saved += plan => _timer.Dispatcher.BeginInvoke(() => OnSaved(plan));
+        _plans.AccountRegistered += () => _timer.Dispatcher.BeginInvoke(() => _overviewStale = true);
+        _timer.Tick += (_, _) => Guard(RefreshRuns);
+    }
+
+    public override void OnNavigatedTo()
+    {
+        OnPropertyChanged(nameof(ServerDay));
+        Guard(() =>
+        {
+            RefreshCatalog();
+            if (!Editing) RefreshOverview();
+            else if (!Dirty) Load();
+            RefreshRuns();
+        });
+        if (!OfflinePreview) _timer.Start();
+    }
+
+    public override void OnNavigatedFrom() => _timer.Stop();
+
+    private void RefreshCatalog()
+    {
+        var uid = SelectedUid;
+        var catalog = _plans.Catalog();
+        Accounts = catalog.Accounts;
+        SelectedUid = uid ?? Accounts.FirstOrDefault();
+        Entries = catalog.Entries;
+    }
+
+    private void RefreshOverview()
+    {
+        var day = _plans.Day(null);
+        _overviewDay = day;
+        Overview = _plans.AccountRoster().Select(account =>
+        {
+            var uid = account.Uid;
+            try
+            {
+                var plan = _plans.Get(uid, day);
+                var run = _runs?.ListRuns($"{uid}/{day}", 1).FirstOrDefault();
+                var configName = _plans.GetConfigurationName(uid, plan?.OfflineConfigurationId) ?? plan?.TemplateName ?? "未关联配置";
+                return new PlanOverviewRow(uid, day, account.Note == null ? uid : $"{account.Note} · {uid}", configName,
+                    OfflinePreview ? "" : run == null ? "暂无运行记录" : StatusLabel(run.State));
+            }
+            catch (PlanException ex)
+            {
+                return new PlanOverviewRow(uid, day, account.Note == null ? uid : $"{account.Note} · {uid}",
+                    $"计划文件损坏（{ex.Code}）",
+                    OfflinePreview ? "" : "无法读取运行记录");
+            }
+        }).ToArray();
+        _overviewStale = false;
+    }
+
+    [RelayCommand]
+    private void BeginAddAccount()
+    {
+        NewNote = NewUid = "";
+        ShowAddAccount = true;
+    }
+
+    [RelayCommand]
+    private void CancelAddAccount()
+    {
+        NewNote = NewUid = "";
+        ShowAddAccount = false;
+    }
+
+    [RelayCommand]
+    private void ConfirmAddAccount() => Guard(() =>
+    {
+        var uid = NewUid.Trim();
+        _plans.Register(
+            uid,
+            string.IsNullOrWhiteSpace(NewNote) ? null : NewNote.Trim());
+        NewNote = NewUid = "";
+        ShowAddAccount = false;
+        RefreshCatalog();
+        RefreshOverview();
+        Status = $"已登记 UID {uid}";
+    });
+
+    [RelayCommand]
+    private void AskDeleteAccount(PlanOverviewRow? row)
+    {
+        if (row is null) return;
+        ShowAddAccount = false;
+        _deleteUid = row.Uid;
+        DeleteAccountLabel = row.AccountLabel;
+        ShowDeleteAccount = true;
+    }
+
+    [RelayCommand]
+    private void CancelDeleteAccount()
+    {
+        _deleteUid = null;
+        DeleteAccountLabel = "";
+        ShowDeleteAccount = false;
+    }
+
+    [RelayCommand]
+    private void ConfirmDeleteAccount() => Guard(() =>
+    {
+        if (string.IsNullOrEmpty(_deleteUid)) return;
+        var uid = _deleteUid;
+        if (!_plans.Unregister(uid))
+        {
+            Status = $"名册中没有 UID {uid}";
+            CancelDeleteAccount();
+            return;
+        }
+        if (SelectedUid == uid) SelectedUid = null;
+        _deleteUid = null;
+        DeleteAccountLabel = "";
+        ShowDeleteAccount = false;
+        RefreshCatalog();
+        RefreshOverview();
+        Status = $"已删除 UID {uid}";
+    });
+
+    [RelayCommand]
+    private void Open(PlanOverviewRow? row) => Guard(() =>
+    {
+        if (row is null) return;
+        SetSelection(row.Uid, DateTime.ParseExact(row.Day, "yyyy-MM-dd", CultureInfo.InvariantCulture));
+        Editing = true;
+        SelectedTab = 0;
+        Status = "";
+        Load();
+    });
+
+    [RelayCommand]
+    private void Back() => Guard(() =>
+    {
+        if (!DiscardDraft()) return;
+        Editing = false;
+        Dirty = false;
+        _planId = null;
+        Status = "";
+        RefreshCatalog();
+        RefreshOverview();
+    });
+
+    [RelayCommand]
+    private void RefreshPlan() => Guard(() =>
+    {
+        if (!DiscardDraft()) return;
+        Load();
+        Status = "已读取所选账号和日期。";
+    });
+
+    private bool DiscardDraft() => !Dirty || ThemedMessageBox.Show("放弃未保存的计划编辑？", "目标看板",
+        MessageBoxButton.OKCancel) == MessageBoxResult.OK;
+
+    private void Load()
+    {
+        if (SelectedUid is null) return;
+        var date = _plans.Day(Day);
+        var plan = _plans.Get(SelectedUid, date);
+        Apply(plan, $"{SelectedUid}/{date}");
+    }
+
+    private void Apply(AgentAccountPlan? plan, string planId)
+    {
+        _plan = plan;
+        _planId = planId;
+        ReplaceRows(plan?.Steps ?? []);
+        OpenOfflineConfigurations(plan);
+        Dirty = false;
+        Heading = $"{planId}  ·  {(plan == null ? "未保存" : $"v{plan.PlanRevision}")}";
+        if ((SelectedConfiguration?.Name ?? plan?.TemplateName) is { } name) Heading += $"  ·  {name}";
+        _latest = null;
+        RefreshRuns();
+    }
+
+    private void ReplaceRows(AgentPlanStep[] steps)
+    {
+        var selectedId = SelectedStep?.StepId;
+        _loadingRows = true;
+        try
+        {
+            foreach (var row in Steps) row.PropertyChanged -= RowChanged;
+            Steps.Clear();
+            foreach (var step in steps) AddRow(step);
+            SelectedStep = Steps.FirstOrDefault(row => row.StepId == selectedId) ?? Steps.FirstOrDefault();
+        }
+        finally { _loadingRows = false; }
+    }
+
+    private void OnSaved(AgentAccountPlan plan)
+    {
+        Guard(() =>
+        {
+            _overviewStale = true;
+            if (!Editing) return;
+            if (plan.PlanId != _planId || plan.PlanRevision <= Revision) return;
+            if (Dirty)
+                Status = $"计划已在别处更新至 v{plan.PlanRevision}。已保留本地草稿，请刷新核对。";
+            else
+                Apply(plan, plan.PlanId);
+        });
+    }
+
+    private bool EnsureCurrentSelection()
+    {
+        if (_planId == $"{SelectedUid}/{_plans.Day(Day)}") return true;
+        Status = "账号或日期已改变，请重新选择账号或日期以加载计划。";
+        return false;
+    }
+
+    [RelayCommand(CanExecute = nameof(Dirty))]
+    private void Save() => Guard(() =>
+    {
+        if (!EnsureCurrentSelection()) return;
+        var plan = _plans.Save(SelectedUid!, Day, Revision, Steps.Select(s => s.Value).ToArray(), "user",
+            offlineConfigurationId: _appliedConfigurationId, offlineNextStepId: _nextStepId);
+        Apply(plan, plan.PlanId);
+        Status = $"计划已保存至 v{plan.PlanRevision}。";
+    });
+
+    public void AddEntries(AgentPlanEntry[] entries)
+    {
+        Guard(() =>
+        {
+            if (!EnsureCurrentSelection()) return;
+            var templateName = _plan?.TemplateName;
+            var newSteps = entries.Select(entry => new AgentPlanStep($"step_{Guid.NewGuid():N}", entry.DriverType,
+                entry.EntryRef, entry.DisplayName, true, PlanService.Source(entry.DriverType, entry.EntryRef, templateName),
+                entry.DriverType == PlanService.Builtin && OfflineBoardSettings.HasEditor(entry.EntryRef)
+                    ? CreateNewStepSettings(entry.EntryRef, templateName) : null)).ToArray();
+            foreach (var step in newSteps) AddRow(step);
+            if (newSteps.Length > 0)
+            {
+                SelectedStep = Steps[Steps.Count - newSteps.Length];
+                MarkConfigEdited();
+            }
+        });
+    }
+
+    internal void RefreshEntries() => Guard(RefreshCatalog);
+
+    private void AddRow(AgentPlanStep step)
+    {
+        var initial = step.OfflineSettingsJson is null && step.DriverType == PlanService.Builtin &&
+            OfflineBoardSettings.HasEditor(step.EntryRef) ? CreateStepSettings(_plans.ReadTemplateForEditor(_plan?.TemplateName)) : null;
+        var row = new PlanStepRow(step, _stepStrategies, initial);
+        row.PropertyChanged += RowChanged;
+        Steps.Add(row);
+    }
+
+    private void RowChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName != nameof(PlanStepRow.IsNextStep)) MarkConfigEdited();
+    }
+
+    private void MarkDirty()
+    {
+        if (_loadingRows) return;
+        if (_nextStepId is not null && !Steps.Any(row => row.StepId == _nextStepId && row.Enabled)) SetStart(null);
+        Dirty = !Steps.Select(row => row.Value).SequenceEqual(_plan?.Steps ?? [])
+            || _appliedConfigurationId != _configurationBaselineId
+            || _nextStepId != _plan?.OfflineNextStepId;
+    }
+
+    private string CreateNewStepSettings(string entryRef, string? templateName)
+    {
+        var sameTask = SelectedStep is { Config: not null } selected && selected.EntryRef == entryRef
+            ? selected
+            : Steps.FirstOrDefault(row => row.EntryRef == entryRef && row.Config is not null);
+        var settings = sameTask?.Config is { } current
+            ? OfflineBoardSettings.Parse(current.Serialize())
+            : CreateStepSettings(templateName is null ? null : _plans.ReadTemplateForEditor(templateName)
+                ?? throw new PlanException("template_not_found", $"找不到任务配置「{templateName}」。"));
+        settings.OneDragon.AutoBossCompletedRunCount = 0;
+        return settings.Serialize();
+    }
+
+    private OfflineBoardSettings CreateStepSettings(OneDragonFlowConfig? legacyTemplate)
+    {
+        var current = _config is null ? null : ConfigService.Config;
+        var defaults = new OfflineBoardSettings
+        {
+            OneDragon = legacyTemplate ?? new(),
+            AutoDomainConfig = current?.AutoDomainConfig ?? new(),
+            AutoArtifactSalvageConfig = current?.AutoArtifactSalvageConfig ?? new()
+        };
+        return OfflineBoardSettings.Parse(defaults.Serialize());
+    }
+
+    [RelayCommand] private void MoveUp(PlanStepRow? row) => Move(row, -1);
+    [RelayCommand] private void MoveDown(PlanStepRow? row) => Move(row, 1);
+
+    private void Move(PlanStepRow? row, int offset)
+    {
+        if (row is null) return;
+        var index = Steps.IndexOf(row);
+        var target = index + offset;
+        if (index < 0 || target < 0 || target >= Steps.Count) return;
+        Steps.Move(index, target);
+        MarkConfigEdited();
+    }
+
+    [RelayCommand]
+    private void Remove(PlanStepRow? row)
+    {
+        if (row is null || !Steps.Remove(row)) return;
+        row.PropertyChanged -= RowChanged;
+        MarkConfigEdited();
+    }
+
+    private bool RequireSaved()
+    {
+        if (!EnsureCurrentSelection()) return false;
+        if (!Dirty) return true;
+        Status = "请先保存计划。";
+        return false;
+    }
+
+    [RelayCommand]
+    private void Preflight() => Guard(() =>
+    {
+        if (OfflinePreview || !RequireSaved()) return;
+        var input = _plans.Preflight(SelectedUid!, Day);
+        Status = $"v{input.Plan.PlanRevision} 预检通过 · {input.Plan.Steps.Skip(input.StartIndex).Count(s => s.Enabled)} 个待执行步骤";
+    });
+
+    [RelayCommand]
+    private void Start() => Guard(() =>
+    {
+        if (_config is null || _runs is null || !RequireSaved()) return;
+        var (config, revision) = _config.CaptureFrozenConfig();
+        var result = _plans.Submit(_runs, SelectedUid!, Day, Revision, null, config, revision);
+        Status = result.Success ? $"已提交 {result.Snapshot!.RunId}" : result.ErrorMessage ?? "计划提交失败。";
+        RefreshRuns();
+    });
+
+    private bool CanStop() => _runs?.HasActiveRun == true;
+
+    [RelayCommand(CanExecute = nameof(CanStop))]
+    private async Task StopAsync()
+    {
+        if (_runs is null) return;
+        var active = _runs.ActiveSnapshot;
+        if (active is null) return;
+        try
+        {
+            var stopped = await _runs.StopRunAsync(active.RunId);
+            Status = stopped?.Message ?? "本次运行已结束。";
+            RefreshRuns();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { Status = ex.Message; }
+    }
+
+    private void RefreshRuns()
+    {
+        if (_runs is null) return;
+        var active = _runs.ActiveSnapshot;
+        ActiveRunText = active == null ? "" : $"活动运行 · {active.TaskName} · {StatusLabel(active.State)}";
+        StopCommand.NotifyCanExecuteChanged();
+        if (!Editing)
+        {
+            if (_overviewStale || _overviewDay != _plans.Day(null))
+            {
+                RefreshCatalog();
+                RefreshOverview();
+                return;
+            }
+
+            var updated = Overview.Select(row =>
+            {
+                var run = _runs.ListRuns($"{row.Uid}/{row.Day}", 1).FirstOrDefault();
+                return row with { RunState = run == null ? "暂无运行记录" : StatusLabel(run.State) };
+            }).ToArray();
+            if (!updated.SequenceEqual(Overview)) Overview = updated;
+            return;
+        }
+
+        if (_planId == null) return;
+        var history = _runs.ListRuns(_planId, 2);
+        var latest = history.FirstOrDefault();
+        if (ReferenceEquals(latest, _latest) && latest?.EndedAt != null) return;
+        _latest = latest;
+        RunSteps = latest?.Steps?.Select(s => new PlanRunStepRow(s.DisplayName, StatusLabel(s.State),
+            s.Detail ?? s.ErrorCode, s.StartedAt is { } started ? Duration((s.EndedAt ?? DateTimeOffset.UtcNow) - started) : "")).ToArray() ?? [];
+        RunSummary = latest == null ? "暂无运行记录" :
+            $"v{latest.PlanRevision} · {StatusLabel(latest.State)} · {latest.CreatedAt.ToLocalTime():MM-dd HH:mm:ss}\n{latest.Message}";
+        AssetChanges = AssetDiff(latest?.Assets, history.ElementAtOrDefault(1)?.Assets);
+    }
+
+    private static string[] AssetDiff(AgentInputAsset[]? current, AgentInputAsset[]? previous)
+    {
+        if (current is null || previous is null) return [];
+        var now = current.ToDictionary(x => x.AssetRef, StringComparer.Ordinal);
+        var before = previous.ToDictionary(x => x.AssetRef, StringComparer.Ordinal);
+        return now.Keys.Union(before.Keys, StringComparer.Ordinal).Select(key =>
+        {
+            var a = before.GetValueOrDefault(key)?.Sha256;
+            var b = now.GetValueOrDefault(key)?.Sha256;
+            return a == b ? null : a == null ? $"新增 {key}" : b == null ? $"移除 {key}" :
+                $"{key}\n摘要 {a} → {b}";
+        }).OfType<string>().ToArray();
+    }
+
+    private static string Duration(TimeSpan elapsed) => $"{elapsed.TotalSeconds:F1} 秒";
+
+    internal static string StatusLabel(string state) => state switch
+    {
+        "pending" => "等待执行", "skipped_disabled" => "已停用", "skipped_before_start" => "起点之前", "skipped" => "已跳过", "running" => "执行中", "succeeded" => "已完成",
+        "failed" => "失败", "cancelled" => "已取消", "interrupted" => "中断", "not_run" => "未执行", "stopping" => "正在停止",
+        _ => state
+    };
+
+    private void Guard(Action action)
+    {
+        try { action(); }
+        catch (PlanException ex) { Status = $"{ex.Message}（{ex.Code}）"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException) { Status = ex.Message; }
+    }
+}
+
+public sealed record PlanOverviewRow(string Uid, string Day, string AccountLabel, string ConfigName, string RunState);
+public sealed record PlanRunStepRow(string DisplayName, string State, string? Detail, string Duration);
+
+public sealed partial class PlanStepRow : ObservableObject
+{
+    private readonly AgentPlanStep _step;
+    [ObservableProperty] private bool _enabled;
+    [ObservableProperty] private string _displayName;
+
+    public string Kind => _step.DriverType == PlanService.Group ? "配置组" : "内置任务";
+    public string EntryRef => _step.EntryRef;
+    public string ParameterSource => _step.ParameterSource;
+    public AgentPlanStep Value => _step with
+    {
+        Enabled = Enabled, DisplayName = DisplayName,
+        OfflineSettingsJson = _settingsChanged ? Config?.Serialize() : _step.OfflineSettingsJson
+    };
+
+    public PlanStepRow(AgentPlanStep step, View.AutoFightViewModel? strategies = null, OfflineBoardSettings? initial = null)
+    {
+        _step = step;
+        _enabled = step.Enabled;
+        _displayName = step.DisplayName;
+        AutoFightViewModel = strategies;
+        if (strategies is null || step.DriverType != PlanService.Builtin || !OfflineBoardSettings.HasEditor(step.EntryRef)) return;
+        Config = step.OfflineSettingsJson is { } saved ? OfflineBoardSettings.Parse(saved) : initial ?? new();
+        Config.OneDragon.PropertyChanged += SettingsChanged;
+        Config.AutoDomainConfig.PropertyChanged += SettingsChanged;
+        Config.AutoArtifactSalvageConfig.PropertyChanged += SettingsChanged;
+    }
+}

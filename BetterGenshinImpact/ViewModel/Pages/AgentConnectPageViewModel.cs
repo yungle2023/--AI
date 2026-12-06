@@ -26,6 +26,22 @@ public partial class AgentConnectPageViewModel : ViewModel
 
     public AllConfig Config { get; }
 
+    [ObservableProperty] private string _permissionStatus = "";
+    [ObservableProperty] private string _startupAuthorizationStatus = "";
+    [ObservableProperty] private bool _canEnableStartupAuthorization;
+    [ObservableProperty] private bool _canRevokeStartupAuthorization;
+    private readonly AgentRunService _runs;
+    private readonly System.Windows.Threading.DispatcherTimer _permissionTimer = new()
+        { Interval = TimeSpan.FromSeconds(1) };
+
+    private void RefreshPermissions()
+    {
+        var access = Config.AgentAccessConfig;
+        PermissionStatus = !access.Enabled
+            ? $"AI 接入已关闭，当前有 {(_runs.HasActiveRun ? 1 : 0)} 项活动运行，可在本机看板停止。"
+            : !access.AllowExecute ? "当前任务继续，AI 仍可查询和停止。" : "";
+    }
+
     [ObservableProperty]
     private ObservableCollection<AgentClientProfile> _clientProfiles = [];
 
@@ -69,19 +85,86 @@ public partial class AgentConnectPageViewModel : ViewModel
         IConfigService configService,
         AgentClientConfigService clientConfigService,
         InstanceService instanceService,
-        ISnackbarService snackbarService)
+        ISnackbarService snackbarService,
+        AgentRunService runs)
     {
         _configService = configService;
         _clientConfigService = clientConfigService;
         _instanceService = instanceService;
         _snackbarService = snackbarService;
         Config = _configService.Get();
+        _runs = runs;
+        _permissionTimer.Tick += (_, _) => RefreshPermissions();
         RefreshMetadata();
     }
 
     public override void OnNavigatedTo()
     {
         RefreshMetadata();
+        RefreshPermissions();
+        _permissionTimer.Start();
+        _ = RefreshStartupAuthorizationAsync();
+    }
+
+    public override void OnNavigatedFrom() => _permissionTimer.Stop();
+
+    private async Task RefreshStartupAuthorizationAsync()
+    {
+        if (!AgentStartupAuthorization.IsFormalInstall(Global.StartUpPath))
+        {
+            StartupAuthorizationStatus = "需从 Program Files 中的 BetterGI.Modular 正式安装版开启。";
+            return;
+        }
+
+        try
+        {
+            var (authorized, shortcutReady) = await Task.Run(AgentStartupAuthorization.GetStatus);
+            CanEnableStartupAuthorization = !shortcutReady;
+            CanRevokeStartupAuthorization = authorized;
+            StartupAuthorizationStatus = shortcutReady
+                ? "已授权。BetterGI 完全退出后，AI 可以唤醒本软件，也可使用安装目录内的专用快捷方式。"
+                : authorized ? "已注册授权，快捷方式缺失。可重新生成或撤销授权。" : "尚未授权。";
+        }
+        catch (Exception ex)
+        {
+            StartupAuthorizationStatus = $"读取启动授权失败：{ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private async Task EnableStartupAuthorizationAsync()
+    {
+        if (!CanEnableStartupAuthorization) return;
+        if (await ThemedMessageBox.QuestionAsync("允许当前 Windows 用户通过 AI 桥接或专用快捷方式以管理员权限启动 BetterGI.Modular？",
+                "开启免 UAC 启动", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxResult.No)
+            != System.Windows.MessageBoxResult.Yes)
+            return;
+
+        await ChangeStartupAuthorizationAsync(AgentStartupAuthorization.Enable);
+    }
+
+    [RelayCommand]
+    private async Task RevokeStartupAuthorizationAsync()
+    {
+        if (!CanRevokeStartupAuthorization) return;
+        await ChangeStartupAuthorizationAsync(AgentStartupAuthorization.Disable);
+    }
+
+    private async Task ChangeStartupAuthorizationAsync(Action change)
+    {
+        CanEnableStartupAuthorization = CanRevokeStartupAuthorization = false;
+        try
+        {
+            await Task.Run(change);
+        }
+        catch (Exception ex)
+        {
+            await ThemedMessageBox.ErrorAsync(ex.Message);
+        }
+        finally
+        {
+            await RefreshStartupAuthorizationAsync();
+        }
     }
 
     partial void OnSelectedClientProfileChanged(AgentClientProfile? value)

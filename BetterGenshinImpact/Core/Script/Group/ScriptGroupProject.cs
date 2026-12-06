@@ -14,6 +14,7 @@ using System.Dynamic;
 using System.IO;
 using System.Linq;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.Common;
@@ -192,8 +193,9 @@ public partial class ScriptGroupProject : ObservableObject
         return string.Join("|", Project.Manifest.HttpAllowedUrls);
     }
 
-    public async Task Run()
+    public async Task Run(bool requireCompletion = false, CancellationToken ct = default, string? accountUid = null)
     {
+        var runToken = requireCompletion || ct.CanBeCanceled ? ct : CancellationContext.Instance.Cts.Token;
         //执行记录
         ExecutionRecord executionRecord = new ExecutionRecord()
         {
@@ -202,6 +204,7 @@ public partial class ScriptGroupProject : ObservableObject
                     ? ServerTimeHelper.GetServerTimeNow()
                     : DateTimeOffset.Now,
             StartTime = DateTime.Now,
+            AccountUid = accountUid,
             GroupName = GroupInfo?.Name ?? "",
             FolderName = FolderName,
             ProjectName = Name,
@@ -220,13 +223,13 @@ public partial class ScriptGroupProject : ObservableObject
             CleanInvalidSettingsValues();
 
             var pathingPartyConfig = GroupInfo?.Config.PathingConfig;
-            await Project.ExecuteAsync(JsScriptSettingsObject, pathingPartyConfig);
+            await Project.ExecuteAsync(JsScriptSettingsObject, pathingPartyConfig, runToken);
         }
         else if (Type == "KeyMouse")
         {
             // 加载并执行
-            var json = await File.ReadAllTextAsync(Global.Absolute(@$"User\KeyMouseScript\{Name}"));
-            await KeyMouseMacroPlayer.PlayMacro(json, CancellationContext.Instance.Cts.Token, false);
+            var json = await File.ReadAllTextAsync(Global.Absolute(@$"User\KeyMouseScript\{Name}"), runToken);
+            await KeyMouseMacroPlayer.PlayMacro(json, runToken, false);
         }
         else if (Type == "Pathing")
         {
@@ -234,11 +237,12 @@ public partial class ScriptGroupProject : ObservableObject
             var task = PathingTask.BuildFromFilePath(Path.Combine(MapPathingViewModel.PathJsonPath, FolderName, Name));
             if (task == null)
             {
+                if (requireCompletion) throw new InvalidDataException("地图追踪项目未加载。");
                 return;
             }
-            var pathingTask = new PathExecutor(CancellationContext.Instance.Cts.Token);
+            var pathingTask = new PathExecutor(runToken);
             pathingTask.PartyConfig = GroupInfo?.Config.PathingConfig;
-            if (!pathingTask.PartyConfig.Enabled || pathingTask.PartyConfig.AutoPickEnabled)
+            if (pathingTask.PartyConfig is not { Enabled: true, AutoPickEnabled: false })
             {
                 TaskTriggerDispatcher.Instance().AddTrigger("AutoPick", null);
             }
@@ -323,6 +327,7 @@ public partial class ScriptGroupProject : ObservableObject
                 : DateTimeOffset.Now;
         executionRecord.EndTime = DateTime.Now;
         ExecutionRecordStorage.SaveExecutionRecord(executionRecord);
+        if (requireCompletion && executionRecord.IsSuccessful != true) throw new InvalidOperationException("地图追踪项目未完成。");
     }
 
     partial void OnTypeChanged(string value)

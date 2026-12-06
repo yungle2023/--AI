@@ -48,7 +48,8 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
         RawInputMonitor rawInputMonitor,
         ConfigService configService,
         ILogger<InstanceService> logger,
-        AgentRunService? agentRunService = null)
+        AgentRunService? agentRunService = null,
+        PlanService? planService = null)
     {
         _bootstrap = bootstrap;
         _logger = logger;
@@ -70,7 +71,8 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
             getConfigRevision: () => configService.Get().ConfigRevision,
             isAgentEnabled: () => configService.Get().AgentAccessConfig.Enabled,
             configService: configService,
-            runService: agentRunService);
+            runService: agentRunService,
+            plans: planService);
         _requestHandler = new InstanceRequestHandler(
             Context,
             _messageState,

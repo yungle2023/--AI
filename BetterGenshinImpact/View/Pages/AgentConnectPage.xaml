@@ -60,6 +60,35 @@
                 </ui:CardExpander.Header>
 
                 <StackPanel>
+                    <UniformGrid Columns="2" IsEnabled="{Binding Config.AgentAccessConfig.Enabled}" Margin="0,0,0,8">
+                        <ui:ToggleSwitch Margin="0,0,12,0" IsChecked="{Binding Config.AgentAccessConfig.AllowWrite, Mode=TwoWay}">
+                            <TextBlock Text="{i18n:T 允许 AI 修改设置与计划}" TextWrapping="Wrap" />
+                        </ui:ToggleSwitch>
+                        <ui:ToggleSwitch IsChecked="{Binding Config.AgentAccessConfig.AllowExecute, Mode=TwoWay}">
+                            <TextBlock Text="{i18n:T 允许 AI 启动新运行}" TextWrapping="Wrap" />
+                        </ui:ToggleSwitch>
+                    </UniformGrid>
+                    <TextBlock Text="{Binding PermissionStatus}" TextWrapping="Wrap" Margin="0,0,0,12" />
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,12,0">
+                            <ui:TextBlock FontTypography="BodyStrong" Text="{i18n:T Windows 启动授权}" />
+                            <TextBlock Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="{Binding StartupAuthorizationStatus}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                            <ui:Button Margin="0,0,6,0" Icon="{ui:SymbolIcon Shield24}"
+                                       Content="{i18n:T 开启免 UAC 启动}"
+                                       IsEnabled="{Binding CanEnableStartupAuthorization}"
+                                       Command="{Binding EnableStartupAuthorizationCommand}" />
+                            <ui:Button Content="{i18n:T 撤销授权}"
+                                       IsEnabled="{Binding CanRevokeStartupAuthorization}"
+                                       Command="{Binding RevokeStartupAuthorizationCommand}" />
+                        </WrapPanel>
+                    </Grid>
                     <ui:TextBlock Margin="0,0,0,4"
                                   Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}"
                                   Text="{i18n:T 当前安装目录}" />

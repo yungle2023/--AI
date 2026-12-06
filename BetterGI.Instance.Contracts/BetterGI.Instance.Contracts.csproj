@@ -14,6 +14,7 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="BetterGenshinImpact" />
+		<InternalsVisibleTo Include="BetterGI" />
 		<InternalsVisibleTo Include="BetterGI.McpBridge" />
 		<InternalsVisibleTo Include="BetterGenshinImpact.UnitTest" />
 	</ItemGroup>

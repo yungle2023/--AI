@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -25,6 +26,17 @@ public class ScriptProject
     public Manifest Manifest { get; set; }
 
     public string FolderName { get; set; }
+
+    private readonly string? _planMainCode;
+
+    internal ScriptProject(string folderName, string projectPath, string manifestJson, string mainCode)
+    {
+        FolderName = folderName;
+        ProjectPath = projectPath;
+        ManifestFile = Path.Combine(ProjectPath, "manifest.json");
+        Manifest = Manifest.FromJson(manifestJson);
+        _planMainCode = mainCode;
+    }
 
     public ScriptProject(string folderName)
     {
@@ -97,25 +109,25 @@ public class ScriptProject
         return engine;
     }
 
-    public async Task ExecuteAsync(dynamic? context = null, PathingPartyConfig? partyConfig = null)
+    public async Task ExecuteAsync(dynamic? context = null, PathingPartyConfig? partyConfig = null,
+        CancellationToken ct = default)
     {
         // 默认值
         GlobalMethod.SetGameMetrics(1920, 1080);
         // 加载代码
-        var code = await LoadCode();
+        var code = await LoadCode(ct);
         var engine = BuildScriptEngine(partyConfig);
-
-        // 使用自定义加载器解析脚本文件
-        var loader = (PackageDocumentLoader)engine.DocumentSettings.Loader;
-
-        if (context != null)
-        {
-            // 写入配置的内容
-            engine.AddHostObject("settings", context);
-        }
 
         try
         {
+            using var interruptOnCancel = ct.Register(() =>
+            {
+                try { engine.Interrupt(); }
+                catch (Exception ex) { TaskControl.Logger.LogDebug(ex, "中断计划脚本失败"); }
+            });
+            ct.ThrowIfCancellationRequested();
+            var loader = (PackageDocumentLoader)engine.DocumentSettings.Loader;
+            if (context != null) engine.AddHostObject("settings", context);
             bool useModule = Manifest.Library.Length != 0 ||
                              code.Contains("import ", StringComparison.Ordinal) ||
                              code.Contains("export ", StringComparison.Ordinal);
@@ -130,12 +142,12 @@ public class ScriptProject
                 
                 var documentInfo = new DocumentInfo(new Uri(mainScriptPath)) { Category = ModuleCategory.Standard };
                 var evaluation = engine.Evaluate(documentInfo, runtimeCode);
-                if (evaluation is Task task) await task;
+                if (evaluation is Task task) await task.WaitAsync(ct);
             }
             else
             {
                 var evaluation = engine.Evaluate(code);
-                if (evaluation is Task task) await task;
+                if (evaluation is Task task) await task.WaitAsync(ct);
             }
         }
         catch (Exception e)
@@ -159,9 +171,10 @@ public class ScriptProject
         }
     }
 
-    public async Task<string> LoadCode()
+    public async Task<string> LoadCode(CancellationToken ct = default)
     {
-        var code = await File.ReadAllTextAsync(Path.Combine(ProjectPath, Manifest.Main));
+        ct.ThrowIfCancellationRequested();
+        var code = _planMainCode ?? await File.ReadAllTextAsync(Path.Combine(ProjectPath, Manifest.Main), ct);
         if (string.IsNullOrEmpty(code))
         {
             throw new FileNotFoundException("main js is empty.");

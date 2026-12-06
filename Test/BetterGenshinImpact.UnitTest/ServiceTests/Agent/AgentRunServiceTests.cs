@@ -14,6 +14,45 @@ namespace BetterGenshinImpact.UnitTest.ServiceTests.Agent;
 public class AgentRunServiceTests
 {
     [Fact]
+    public async Task StartGameToolSubmitsCaptureStartupThroughRunningInstance()
+    {
+        var tempRoot = CreateTempInstallRoot();
+        var publishedBridge = AgentIpcAndBridgeTests.RequirePublishedBridge();
+        var pipeName = $"BetterGI.Modular.v2.start-game-{Guid.NewGuid():N}.root";
+        var sessionId = Process.GetCurrentProcess().SessionId;
+        using var semaphore = new SemaphoreSlim(1);
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var seen = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runs = new AgentRunService(getInstallRoot: () => tempRoot, taskSemaphore: semaphore,
+            executor: (execution, _) =>
+            {
+                seen.TrySetResult(execution.TaskId);
+                return Task.CompletedTask;
+            });
+        var handler = CreateHandler(tempRoot, sessionId, () => 1, () => runs.HasActiveRun, runs);
+        var server = AgentIpcAndBridgeTests.RunModularPipeLoopAsync(pipeName, handler, sessionId, lifetime.Token);
+        try
+        {
+            using var bridge = StartBridgeProcess(publishedBridge, tempRoot, pipeName);
+            await InitializeMcpAsync(bridge, lifetime.Token);
+            var submitted = await CallRunToolAsync(bridge, 2, "start_game", new { clientRequestId = "startup" }, lifetime.Token);
+            Assert.True(submitted.Success, submitted.ErrorMessage);
+            Assert.Equal(AgentTaskIds.StartGame, await seen.Task.WaitAsync(lifetime.Token));
+            var result = await WaitForTerminalAsync(runs, submitted.Run!.RunId);
+            Assert.Equal(AgentRunStates.Succeeded, result.State);
+            bridge.StandardInput.Close();
+            await bridge.WaitForExitAsync(lifetime.Token);
+        }
+        finally
+        {
+            lifetime.Cancel();
+            try { await server; }
+            catch (OperationCanceledException) { }
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task SubmitGetAndCompleteRun_ShouldReflectBusyAndPersistSucceededSnapshot()
     {
         var tempRoot = CreateTempInstallRoot();
@@ -731,7 +770,7 @@ public class AgentRunServiceTests
         throw new TimeoutException($"等待运行 {runId} 进入终态超时，当前状态：{service.GetRun(runId)?.State}");
     }
 
-    private static Process StartBridgeProcess(string bridgeExe, string installRoot, string pipeName)
+    internal static Process StartBridgeProcess(string bridgeExe, string installRoot, string pipeName)
     {
         var psi = new ProcessStartInfo
         {
@@ -748,7 +787,7 @@ public class AgentRunServiceTests
         return Process.Start(psi)!;
     }
 
-    private static async Task InitializeMcpAsync(Process bridge, CancellationToken ct)
+    internal static async Task InitializeMcpAsync(Process bridge, CancellationToken ct)
     {
         await bridge.StandardInput.WriteLineAsync(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"xunit-run-e2e\",\"version\":\"1.0.0\"}}}");
@@ -765,6 +804,13 @@ public class AgentRunServiceTests
         int id,
         string toolName,
         object arguments,
+        CancellationToken ct)
+    {
+        var result = await CallMcpToolAsync(bridge, id, toolName, arguments, ct);
+        return result.ToObject<AgentRunOperationReport>(InstanceIpcProtocol.Serializer)!;
+    }
+
+    internal static async Task<JObject> CallMcpToolAsync(Process bridge, int id, string toolName, object arguments,
         CancellationToken ct)
     {
         var reqJson = JsonConvert.SerializeObject(new
@@ -785,7 +831,7 @@ public class AgentRunServiceTests
         Assert.False(string.IsNullOrWhiteSpace(respLine));
         var contentText = JObject.Parse(respLine!)["result"]?["content"]?[0]?["text"]?.ToString();
         Assert.False(string.IsNullOrWhiteSpace(contentText));
-        return JsonConvert.DeserializeObject<AgentRunOperationReport>(contentText!)!;
+        return JObject.Parse(contentText!);
     }
 
     private static string CreateTempInstallRoot()

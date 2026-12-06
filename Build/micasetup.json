@@ -28,7 +28,7 @@
   "IsUseFolderPickerPreferClassic": false,
   "IsUseInstallPathPreferX86": false,
   "IsUseRegistryPreferX86": null,
-  "IsAllowFullFolderSecurity": true,
+  "IsAllowFullFolderSecurity": false,
   "IsAllowFirewall": true,
   "IsRefreshExplorer": true,
   "IsInstallCertificate": false,

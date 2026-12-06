@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Media;
 using BetterGenshinImpact.Core.Config;
-using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.Service;
 using Wpf.Ui.Controls;
 using BetterGenshinImpact.Platform.Wine;
 
@@ -15,7 +15,7 @@ public class WindowHelper
 
     public static void TryApplySystemBackdrop(System.Windows.Window window)
     {
-        var themeType = TaskContext.Instance().Config.CommonConfig.CurrentThemeType;
+        var themeType = ConfigService.Config?.CommonConfig.CurrentThemeType ?? ThemeType.DarkNone;
 
         // Wine 平台适配
         if (WinePlatformAddon.IsRunningOnWine)

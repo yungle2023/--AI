@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.IO;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Helpers;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Instance;
@@ -47,6 +50,94 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
         catch (IOException)
         {
         }
+    }
+
+    [Fact]
+    public async Task PlanBridgeUsesSameStoreAndRespectsIndependentPermissions()
+    {
+        var old = JsonConvert.DeserializeObject<AgentAccessConfig>("{}")!;
+        Assert.True(old.AllowWrite);
+        Assert.True(old.AllowExecute);
+        var explicitFalse = JsonConvert.DeserializeObject<AgentAccessConfig>("""{"allowWrite":false,"allowExecute":false}""")!;
+        Assert.False(explicitFalse.AllowWrite);
+        Assert.False(explicitFalse.AllowExecute);
+
+        const string uid = "123456789";
+        const string day = "2026-12-05";
+        var plans = new PlanService(new ServerTimeProvider(TimeProvider.System), Path.Combine(_tempRoot, "User"));
+        using var semaphore = new SemaphoreSlim(1);
+        var runs = new AgentRunService(getInstallRoot: () => _tempRoot, taskSemaphore: semaphore,
+            executor: (_, _) => Task.CompletedTask, uidVerifier: new AcceptUid(),
+            planStepExecutor: (_, ct) => Task.Delay(Timeout.Infinite, ct));
+
+        var pipe = $"BetterGI.Modular.v2.plan-{Guid.NewGuid():N}.root";
+        var session = Process.GetCurrentProcess().SessionId;
+        var handler = new AgentRequestHandler(new InstanceContext(BetterGiInstanceType.Primary, pipe, session),
+            () => true, _configService.ReadCurrentRevision, isAgentEnabled: () => _config.AgentAccessConfig.Enabled,
+            getInstallRoot: () => _tempRoot, configService: _configService, runService: runs, plans: plans);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var server = AgentIpcAndBridgeTests.RunModularPipeLoopAsync(pipe, handler, session, cts.Token);
+        using var bridge = AgentRunServiceTests.StartBridgeProcess(AgentIpcAndBridgeTests.RequirePublishedBridge(), _tempRoot, pipe);
+        var rpcId = 1;
+        Task<JObject> Call(string name, object args) => AgentRunServiceTests.CallMcpToolAsync(bridge, ++rpcId, name, args, cts.Token);
+
+        try
+        {
+            await AgentRunServiceTests.InitializeMcpAsync(bridge, cts.Token);
+            var entries = await Call("list_plan_templates", new { });
+            Assert.Contains(entries["entries"]!, x => (string?)x["entryRef"] == "claim_mail");
+            var rejected = await Call("save_plan", new { uid, day, expectedPlanRevision = 0, steps = new[]
+                { new { driverType = "one_dragon_builtin", entryRef = "claim_mail", displayName = "邮箱", enabled = true, parameters = (object?)null } } });
+            Assert.Equal("parameters_not_supported", (string?)rejected["errorCode"]);
+
+            var saved = await Call("save_plan", new { uid, day, expectedPlanRevision = 0, steps = new[]
+                { new { driverType = "one_dragon_builtin", entryRef = "claim_mail", displayName = "邮箱", enabled = true } } });
+            Assert.True((bool)saved["success"]!);
+            var current = plans.Get(uid, day)!;
+            Assert.Equal(1, current.PlanRevision);
+            Assert.Equal("邮箱", current.Steps[0].DisplayName);
+
+            _config.AgentAccessConfig.AllowWrite = false;
+            Assert.Equal("agent_write_denied", (string?)(await Call("save_plan", new { uid, registerAccount = true }))["errorCode"]);
+            Assert.Equal("agent_write_denied", (string?)(await Call("import_plan", new { uid, templateName = "x", expectedPlanRevision = 1 }))["errorCode"]);
+            Assert.Equal("agent_write_denied", (string?)(await Call("set_setting",
+                new { key = "autoPickConfig.enabled", value = true, expectedRevision = 1 }))["errorCode"]);
+
+            var preflight = await Call("preflight_plan", new { uid, day });
+            Assert.False((bool)preflight["allowWrite"]!);
+            Assert.True((bool)preflight["allowExecute"]!);
+            var submitted = await Call("submit_plan", new { uid, day, expectedPlanRevision = 1 });
+            Assert.True((bool)submitted["success"]!);
+            var runId = (string)submitted["run"]!["runId"]!;
+            _config.AgentAccessConfig.AllowExecute = false;
+            Assert.Equal("agent_execute_denied", (string?)(await Call("submit_run", new { taskId = "auto_cook" }))["errorCode"]);
+            Assert.Equal("agent_execute_denied", (string?)(await Call("submit_plan", new { uid, day, expectedPlanRevision = 1 }))["errorCode"]);
+            var recent = await Call("list_runs", new { planId = $"{uid}/{day}", limit = 1 });
+            Assert.Equal(runId, (string?)recent["runs"]![0]!["runId"]);
+            Assert.Equal("cancelled", (string?)(await Call("stop_run", new { runId }))["run"]!["state"]);
+
+            var local = plans.Submit(runs, uid, day, 1, null, new AllConfig(), 1);
+            Assert.True(local.Success);
+            runId = local.Snapshot!.RunId;
+            _config.AgentAccessConfig.Enabled = false;
+            Assert.Equal("agent_disabled_by_user", (string?)(await Call("stop_run", new { runId }))["errorCode"]);
+            Assert.Equal("agent_disabled_by_user", (string?)(await Call("list_runs", new { planId = $"{uid}/{day}" }))["errorCode"]);
+            Assert.Equal("running", runs.GetRun(runId)!.State);
+            Assert.Equal("cancelled", (await runs.StopRunAsync(runId))!.State);
+        }
+        finally
+        {
+            await runs.OnHostStoppingAsync();
+            if (!bridge.HasExited) bridge.Kill();
+            cts.Cancel();
+            try { await server; }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    private sealed class AcceptUid : IGameUidVerifier
+    {
+        public Task VerifyAsync(string uid, CancellationToken ct) => Task.CompletedTask;
     }
 
     [Fact]

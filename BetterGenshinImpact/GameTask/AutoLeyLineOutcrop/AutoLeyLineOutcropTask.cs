@@ -108,7 +108,11 @@ public class AutoLeyLineOutcropTask : ISoloTask
         _oneDragonMode = oneDragonMode;
     }
 
-    public async Task Start(CancellationToken ct)
+    public Task Start(CancellationToken ct) => RunAsync(ct, reportEarlyEnd: false);
+
+    internal Task RunInPlanAsync(CancellationToken ct) => RunAsync(ct, reportEarlyEnd: true);
+
+    private async Task RunAsync(CancellationToken ct, bool reportEarlyEnd)
     {
         _ct = ct;
         Notify.Event(NotificationEvent.LeyLineStart).Success($"{Name}启动");
@@ -133,6 +137,7 @@ public class AutoLeyLineOutcropTask : ISoloTask
         catch (Exception e) when (e is NormalEndException or TaskCanceledException)
         {
             Logger.LogInformation("任务结束：{Msg}", e.Message);
+            if (reportEarlyEnd) throw;
         }
         catch (Exception e)
         {

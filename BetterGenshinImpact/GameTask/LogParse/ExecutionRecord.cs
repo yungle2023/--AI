@@ -7,6 +7,7 @@ namespace BetterGenshinImpact.GameTask.LogParse;
 public class ExecutionRecord
 {
     [JsonProperty("guid")] public Guid Id { get; set; } = Guid.NewGuid();
+    [JsonProperty("account_uid", NullValueHandling = NullValueHandling.Ignore)] public string? AccountUid { get; set; }
     [JsonProperty("group_name")] public string GroupName { get; set; } = string.Empty;
     [JsonProperty("project_name")] public string ProjectName { get; set; } = string.Empty;
     [JsonProperty("folder_name")] public string FolderName { get; set; } = string.Empty;

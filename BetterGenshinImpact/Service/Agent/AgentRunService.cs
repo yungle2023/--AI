@@ -122,10 +122,16 @@ public sealed partial class AgentRunService
         SemaphoreSlim? taskSemaphore = null,
         Func<AgentRunExecutionContext, CancellationToken, Task>? executor = null,
         bool? useGlobalCancellationContext = null,
-        int? hostProcessId = null)
+        int? hostProcessId = null,
+        IGameUidVerifier? uidVerifier = null,
+        Func<AgentPlanStep, CancellationToken, Task>? planStepExecutor = null,
+        Func<Core.Script.Group.ScriptGroupProject, CancellationToken, Task>? planProjectExecutor = null)
     {
         _getInstallRoot = getInstallRoot ?? (() => Global.StartUpPath);
         _taskSemaphore = taskSemaphore ?? TaskControl.TaskSemaphore;
+        _uidVerifier = uidVerifier ?? new MainUiGameUidVerifier();
+        _planStepExecutor = planStepExecutor;
+        _planProjectExecutor = planProjectExecutor;
         _executor = executor ?? ExecuteProductionTaskAsync;
         _useGlobalCancellationContext = useGlobalCancellationContext ?? (executor is null);
         _hostProcessId = hostProcessId ?? Environment.ProcessId;
@@ -154,6 +160,18 @@ public sealed partial class AgentRunService
             return AgentSubmitRunOutcome.Fail("unknown_task", $"任务不在当前可投递白名单中：{taskId}");
         }
 
+        return SubmitCore(definition, null, null, currentConfigRevision, expectedRevision, clientRequestId, frozenConfig);
+    }
+
+    internal AgentSubmitRunOutcome SubmitPlan(string planId, string? requestId, long revision, AllConfig config,
+        Func<FrozenPlan> freeze) => SubmitCore(null, planId, freeze, revision, null, requestId, config);
+
+    private AgentSubmitRunOutcome SubmitCore(RunnableTaskDefinition? definition, string? planId, Func<FrozenPlan>? freeze,
+        long currentConfigRevision, long? expectedRevision, string? clientRequestId, AllConfig? frozenConfig)
+    {
+        var taskId = definition?.Id ?? "account_plan";
+        var taskName = definition?.Name ?? $"账号计划 {planId}";
+        var kind = planId == null ? "solo_task" : "account_plan";
         ActiveRunHandle? handleToLaunch = null;
         AgentRunSnapshot? createdSnapshot = null;
 
@@ -166,11 +184,11 @@ public sealed partial class AgentRunService
                 && _runIdByClientRequestId.TryGetValue(clientRequestId, out var existingRunId)
                 && _runsById.TryGetValue(existingRunId, out var existingSnapshot))
             {
-                if (!string.Equals(existingSnapshot.TaskId, definition.Id, StringComparison.Ordinal))
+                if (existingSnapshot.RunKind != kind || existingSnapshot.TaskId != taskId || existingSnapshot.PlanId != planId)
                 {
                     return AgentSubmitRunOutcome.Fail(
                         "client_request_id_conflict",
-                        $"clientRequestId「{clientRequestId}」已绑定到任务 {existingSnapshot.TaskId}，不能复用于 {definition.Id}。",
+                        $"clientRequestId「{clientRequestId}」已绑定到任务 {existingSnapshot.TaskId}，不能复用于 {taskName}。",
                         existingSnapshot);
                 }
 
@@ -182,8 +200,8 @@ public sealed partial class AgentRunService
             {
                 var conflictSnapshot = new AgentRunSnapshot
                 {
-                    TaskId = definition.Id,
-                    TaskName = definition.Name,
+                    TaskId = taskId,
+                    TaskName = taskName,
                     State = AgentRunStates.Failed,
                     ConfigRevision = currentConfigRevision,
                     HostProcessId = _hostProcessId,
@@ -209,20 +227,42 @@ public sealed partial class AgentRunService
                     activeSnapshot);
             }
 
+            FrozenPlan? frozenPlan;
+            try
+            {
+                frozenPlan = freeze?.Invoke();
+            }
+            catch
+            {
+                _taskSemaphore.Release();
+                throw;
+            }
+
             var now = DateTimeOffset.Now;
             var runId = $"run_{now.ToUniversalTime():yyyyMMddHHmmssfff}_{Guid.NewGuid().ToString("N")[..8]}";
             createdSnapshot = new AgentRunSnapshot
             {
                 RunId = runId,
+                RunKind = kind,
+                Uid = frozenPlan?.Plan.Uid,
+                Day = frozenPlan?.Plan.Day,
+                PlanId = planId,
+                PlanRevision = frozenPlan?.Plan.PlanRevision,
+                TemplateName = frozenPlan?.Plan.TemplateName,
+                Assets = frozenPlan?.Assets,
+                Steps = frozenPlan?.Plan.Steps.Select((s, i) => new AgentRunStepSnapshot(s.StepId, i + 1,
+                    s.DriverType, s.EntryRef, s.DisplayName, s.Enabled,
+                    !s.Enabled ? "skipped_disabled" : i < frozenPlan.StartIndex ? "skipped_before_start" : "pending",
+                    s.ParameterSource)).ToArray(),
                 ClientRequestId = clientRequestId,
-                TaskId = definition.Id,
-                TaskName = definition.Name,
+                TaskId = taskId,
+                TaskName = taskName,
                 State = AgentRunStates.Running,
                 ConfigRevision = currentConfigRevision,
                 HostProcessId = _hostProcessId,
                 CreatedAt = now,
                 StartedAt = now,
-                Message = $"任务「{definition.Name}」已启动。"
+                Message = $"任务「{taskName}」已启动。"
             };
 
             try
@@ -243,7 +283,7 @@ public sealed partial class AgentRunService
                 _runIdByClientRequestId[clientRequestId] = runId;
             }
 
-            handleToLaunch = new ActiveRunHandle(runId, definition, createdSnapshot, runsDir, frozenConfig);
+            handleToLaunch = new ActiveRunHandle(runId, definition, createdSnapshot, runsDir, frozenConfig, frozenPlan);
             _activeRun = handleToLaunch;
             handleToLaunch.CompletionTask = Task.Run(() => ExecuteRunCoreAsync(handleToLaunch));
         }
@@ -310,17 +350,9 @@ public sealed partial class AgentRunService
             if (!activeToStop.StopRequested)
             {
                 activeToStop.StopRequested = true;
-                var stoppingSnapshot = new AgentRunSnapshot
+                var stoppingSnapshot = existing with
                 {
-                    RunId = existing.RunId,
-                    ClientRequestId = existing.ClientRequestId,
-                    TaskId = existing.TaskId,
-                    TaskName = existing.TaskName,
                     State = AgentRunStates.Stopping,
-                    ConfigRevision = existing.ConfigRevision,
-                    HostProcessId = existing.HostProcessId,
-                    CreatedAt = existing.CreatedAt,
-                    StartedAt = existing.StartedAt,
                     Message = $"正在停止任务「{existing.TaskName}」…"
                 };
                 _runsById[runId] = stoppingSnapshot;
@@ -381,7 +413,7 @@ public sealed partial class AgentRunService
     {
         string terminalState = AgentRunStates.Succeeded;
         string? errorCode = null;
-        string? message = $"任务「{handle.Definition.Name}」执行完成。";
+        string? message = $"任务「{handle.InitialSnapshot.TaskName}」执行完成。";
         CancellationTokenRegistration globalCancelReg = default;
 
         try
@@ -414,15 +446,18 @@ public sealed partial class AgentRunService
             }
             else
             {
-                var execContext = new AgentRunExecutionContext(
-                    handle.RunId,
-                    handle.Definition.Id,
-                    handle.Definition.Name,
-                    handle.InitialSnapshot.ConfigRevision,
-                    handle.FrozenConfig,
-                    handle.Definition);
-
-                await _executor(execContext, handle.Cts.Token).ConfigureAwait(false);
+                if (handle.Plan is { } plan)
+                {
+                    await ExecutePlanAsync(handle, plan, handle.Cts.Token).ConfigureAwait(false);
+                    if (GetRun(handle.RunId)?.Steps?.All(step => step.State.StartsWith("skipped", StringComparison.Ordinal)) == true)
+                        message = "本次计划没有实际执行的步骤，请查看跳过原因。";
+                }
+                else
+                {
+                    var context = new AgentRunExecutionContext(handle.RunId, handle.Definition!.Id, handle.Definition.Name,
+                        handle.InitialSnapshot.ConfigRevision, handle.FrozenConfig, handle.Definition);
+                    await _executor(context, handle.Cts.Token).ConfigureAwait(false);
+                }
 
                 if (handle.StopRequested
                     || handle.Cts.IsCancellationRequested
@@ -438,12 +473,25 @@ public sealed partial class AgentRunService
         {
             if (handle.StopRequested
                 || handle.Cts.IsCancellationRequested
-                || handle.AmbientScope is { IsCancellationRequested: true }
-                || ex is OperationCanceledException)
+                || handle.AmbientScope is { IsCancellationRequested: true })
             {
                 terminalState = AgentRunStates.Cancelled;
                 errorCode = "cancelled";
                 message = "任务已取消。";
+            }
+            else if (ex is OperationCanceledException && handle.Plan is null)
+            {
+                // Solo tasks keep the historical cancelled mapping for ambient OCE.
+                terminalState = AgentRunStates.Cancelled;
+                errorCode = "cancelled";
+                message = "任务已取消。";
+            }
+            else if (ex is OperationCanceledException)
+            {
+                // Plan runs: OCE that is not from this run's cancel sources is a step failure.
+                terminalState = AgentRunStates.Failed;
+                errorCode = "step_cancelled";
+                message = ex.Message;
             }
             else if (ex is AgentTaskFailureException failure)
             {
@@ -503,17 +551,10 @@ public sealed partial class AgentRunService
             lock (_sync)
             {
                 var previous = _runsById.GetValueOrDefault(handle.RunId, handle.InitialSnapshot);
-                var completed = new AgentRunSnapshot
+                var completed = previous with
                 {
-                    RunId = previous.RunId,
-                    ClientRequestId = previous.ClientRequestId,
-                    TaskId = previous.TaskId,
-                    TaskName = previous.TaskName,
+                    Steps = FinishSteps(previous, terminalState == AgentRunStates.Cancelled ? "cancelled" : "interrupted"),
                     State = terminalState,
-                    ConfigRevision = previous.ConfigRevision,
-                    HostProcessId = previous.HostProcessId,
-                    CreatedAt = previous.CreatedAt,
-                    StartedAt = previous.StartedAt,
                     EndedAt = DateTimeOffset.Now,
                     ErrorCode = errorCode,
                     Message = message
@@ -551,8 +592,13 @@ public sealed partial class AgentRunService
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (context.Definition.CreateTask is not { } createTask)
+        {
+            return;
+        }
+
         // 在截图器就绪并绑定 TaskContext 后再实例化任务，避免任务构造函数读取未初始化的 GameHandle / SystemInfo。
-        var soloTask = context.Definition.CreateTask(config);
+        var soloTask = createTask(config);
         var runner = new TaskRunner();
         var runnerInitialized = false;
         try
@@ -710,17 +756,10 @@ public sealed partial class AgentRunService
 
             if (!AgentRunStates.IsTerminal(snapshot.State))
             {
-                snapshot = new AgentRunSnapshot
+                snapshot = snapshot with
                 {
-                    RunId = snapshot.RunId,
-                    ClientRequestId = snapshot.ClientRequestId,
-                    TaskId = snapshot.TaskId,
-                    TaskName = snapshot.TaskName,
+                    Steps = FinishSteps(snapshot, "interrupted"),
                     State = AgentRunStates.Failed,
-                    ConfigRevision = snapshot.ConfigRevision,
-                    HostProcessId = snapshot.HostProcessId,
-                    CreatedAt = snapshot.CreatedAt,
-                    StartedAt = snapshot.StartedAt,
                     EndedAt = DateTimeOffset.Now,
                     ErrorCode = "host_restarted",
                     Message = "BetterGI 进程在任务完成前已退出，运行记录已对账为中断。"
@@ -757,22 +796,7 @@ public sealed partial class AgentRunService
         return runsDir;
     }
 
-    private static AgentRunSnapshot WithDeduplicated(AgentRunSnapshot snapshot) => new()
-    {
-        RunId = snapshot.RunId,
-        ClientRequestId = snapshot.ClientRequestId,
-        TaskId = snapshot.TaskId,
-        TaskName = snapshot.TaskName,
-        State = snapshot.State,
-        ConfigRevision = snapshot.ConfigRevision,
-        HostProcessId = snapshot.HostProcessId,
-        CreatedAt = snapshot.CreatedAt,
-        StartedAt = snapshot.StartedAt,
-        EndedAt = snapshot.EndedAt,
-        Deduplicated = true,
-        ErrorCode = snapshot.ErrorCode,
-        Message = snapshot.Message
-    };
+    private static AgentRunSnapshot WithDeduplicated(AgentRunSnapshot snapshot) => snapshot with { Deduplicated = true };
 
     private static bool IsNormalCompletionMessage(string? message) =>
         message is "战斗结束"
@@ -793,10 +817,14 @@ public sealed partial class AgentRunService
 
     private static void WriteRunFileAtomically(string runsDir, AgentRunSnapshot snapshot)
     {
-        Directory.CreateDirectory(runsDir);
-        var destination = Path.Combine(runsDir, $"{snapshot.RunId}.json");
-        var tempFile = Path.Combine(runsDir, $"{snapshot.RunId}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp");
-        var json = JsonConvert.SerializeObject(snapshot, PersistedJsonSettings);
+        WriteJsonAtomically(Path.Combine(runsDir, $"{snapshot.RunId}.json"), snapshot);
+    }
+
+    internal static void WriteJsonAtomically(string destination, object value)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        var tempFile = $"{destination}.{Guid.NewGuid():N}.tmp";
+        var json = JsonConvert.SerializeObject(value, PersistedJsonSettings);
         try
         {
             using (var stream = new FileStream(tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -835,7 +863,9 @@ public sealed partial class AgentRunService
                 return null;
             }
 
-            var json = File.ReadAllText(filePath, Encoding.UTF8);
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            var json = reader.ReadToEnd();
             return JsonConvert.DeserializeObject<AgentRunSnapshot>(json, PersistedJsonSettings);
         }
         catch
@@ -862,6 +892,12 @@ public sealed partial class AgentRunService
     {
         var items = new RunnableTaskDefinition[]
         {
+            new(
+                AgentTaskIds.StartGame,
+                "启动原神与截图器",
+                WaitForMainUi: false,
+                ValidatePreconditions: null,
+                CreateTask: null),
             new(
                 "auto_cook",
                 "自动烹饪",
@@ -1060,14 +1096,15 @@ public sealed partial class AgentRunService
 
     private sealed class ActiveRunHandle(
         string runId,
-        RunnableTaskDefinition definition,
+        RunnableTaskDefinition? definition,
         AgentRunSnapshot initialSnapshot,
         string runsDirectory,
-        AllConfig? frozenConfig)
+        AllConfig? frozenConfig, FrozenPlan? plan)
     {
+        public FrozenPlan? Plan { get; } = plan;
         public string RunId { get; } = runId;
 
-        public RunnableTaskDefinition Definition { get; } = definition;
+        public RunnableTaskDefinition? Definition { get; } = definition;
 
         public AgentRunSnapshot InitialSnapshot { get; } = initialSnapshot;
 
@@ -1125,7 +1162,7 @@ internal sealed record RunnableTaskDefinition(
     string Name,
     bool WaitForMainUi,
     Action<AllConfig>? ValidatePreconditions,
-    Func<AllConfig, ISoloTask> CreateTask);
+    Func<AllConfig, ISoloTask>? CreateTask);
 
 internal sealed record AgentRunExecutionContext(
     string RunId,

@@ -61,7 +61,12 @@ public partial class App : Application
     // https://docs.microsoft.com/dotnet/core/extensions/dependency-injection
     // https://docs.microsoft.com/dotnet/core/extensions/configuration
     // https://docs.microsoft.com/dotnet/core/extensions/logging
-    private static readonly IHost _host = Host.CreateDefaultBuilder()
+#if BOARD_PREVIEW
+    private static readonly bool BoardPreviewOnly = true;
+#else
+    private static readonly bool BoardPreviewOnly = Array.IndexOf(Environment.GetCommandLineArgs(), "--board-preview") >= 0;
+#endif
+    private static readonly IHost _host = BoardPreviewOnly ? null! : Host.CreateDefaultBuilder()
         .CheckIntegration()
         .UseElevated()
         .UseInstanceIpc()
@@ -190,6 +195,8 @@ public partial class App : Application
                 services.AddView<NotificationSettingsPage, NotificationSettingsPageViewModel>();
                 services.AddSingleton<AgentClientConfigService>();
                 services.AddView<AgentConnectPage, AgentConnectPageViewModel>();
+                services.AddView<TargetBoardPage, TargetBoardViewModel>();
+                services.AddSingleton<BetterGenshinImpact.Service.Agent.PlanService>();
                 services.AddView<KeyMouseRecordPage, KeyMouseRecordPageViewModel>();
                 services.AddView<JsListPage, JsListViewModel>();
                 services.AddView<MapPathingPage, MapPathingViewModel>();
@@ -313,6 +320,13 @@ public partial class App : Application
     /// </summary>
     protected override async void OnStartup(StartupEventArgs e)
     {
+        if (BoardPreviewOnly)
+        {
+            base.OnStartup(e);
+            OfflineBoardPreview.Show();
+            return;
+        }
+
         Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.Normal;
         // Wine 平台适配
         WinePlatformAddon.ApplyApplicationConfig();
@@ -382,6 +396,7 @@ public partial class App : Application
     protected override async void OnExit(ExitEventArgs e)
     {
         base.OnExit(e);
+        if (BoardPreviewOnly) return;
 
         ConsoleHelper.WriteLine("BetterGI 应用程序正在关闭...");
 

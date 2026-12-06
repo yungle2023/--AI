@@ -15,6 +15,9 @@ public partial class AgentAccessConfig : ObservableObject
     [ObservableProperty]
     private bool _enabled = true;
 
+    [ObservableProperty] private bool _allowWrite = true;
+    [ObservableProperty] private bool _allowExecute = true;
+
     /// <summary>
     /// 玩家在「连接 AI」页面上次选中的客户端标识。
     /// </summary>

@@ -21,6 +21,7 @@ using BetterGenshinImpact.GameTask.FarmingPlan;
 using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.TaskProgress;
+using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
@@ -58,7 +59,9 @@ public partial class ScriptService : IScriptService
         // 如果输入非数字或不合法，返回 false
         return false;
     }
-    public bool ShouldSkipTask(ScriptGroupProject project)
+    public bool ShouldSkipTask(ScriptGroupProject project) => ShouldSkipTask(project, null);
+
+    private bool ShouldSkipTask(ScriptGroupProject project, string? accountUid)
     {
 
         if (project.GroupInfo is { Config.PathingConfig.Enabled: true } )
@@ -87,7 +90,8 @@ public partial class ScriptService : IScriptService
             
         }
 
-        if (TaskContext.Instance().Config.OtherConfig.FarmingPlanConfig.Enabled)
+        if ((accountUid is null || project.Type == "Pathing") &&
+            TaskContext.Instance().Config.OtherConfig.FarmingPlanConfig.Enabled)
         {
             try
             {
@@ -111,7 +115,7 @@ public partial class ScriptService : IScriptService
             
         }
         string skipMessage;
-        if (ExecutionRecordStorage.IsSkipTask(project,out skipMessage))
+        if (ExecutionRecordStorage.IsSkipTask(project, out skipMessage, accountUid: accountUid))
         {
             TaskControl.Logger.LogInformation($"{project.Name}:{skipMessage},跳过此任务！");
             return true;
@@ -459,14 +463,18 @@ public partial class ScriptService : IScriptService
 
     }
 
-    private List<ScriptGroupProject> ReloadScriptProjects(IEnumerable<ScriptGroupProject> projectList)
+    private static List<ScriptGroupProject> ReloadScriptProjects(IEnumerable<ScriptGroupProject> projectList,
+        IReadOnlyDictionary<string, PlanScriptSource>? scripts = null)
     {
         var list = new List<ScriptGroupProject>();
         foreach (var project in projectList)
         {
             if (project.Type == "Javascript")
             {
-                var newProject = new ScriptGroupProject(new ScriptProject(project.FolderName));
+                var source = scripts?[project.FolderName];
+                var script = source is null ? new ScriptProject(project.FolderName)
+                    : new ScriptProject(project.FolderName, source.ProjectPath, source.ManifestJson, source.MainCode);
+                var newProject = new ScriptGroupProject(script);
                 CopyProjectProperties(project, newProject);
                 list.Add(newProject);
             }
@@ -495,7 +503,7 @@ public partial class ScriptService : IScriptService
         return list;
     }
 
-    private void CopyProjectProperties(ScriptGroupProject source, ScriptGroupProject target)
+    private static void CopyProjectProperties(ScriptGroupProject source, ScriptGroupProject target)
     {
         target.Status = source.Status;
         target.Schedule = source.Schedule;
@@ -521,7 +529,30 @@ public partial class ScriptService : IScriptService
     //     return jsProjects;
     // }
 
-    private async Task ExecuteProject(ScriptGroupProject project)
+    internal Task<PlanScriptGroupResult> RunProjectsInPlanScopeAsync(IEnumerable<ScriptGroupProject> projects,
+        string groupName, IReadOnlyDictionary<string, PlanScriptSource> scripts, string accountUid, CancellationToken ct)
+    {
+        var runner = new PlanScriptGroupRunner(
+            executeProject: async (project, token) =>
+            {
+                _triggers.ClearTriggers();
+                await ExecuteProject(project, inPlan: true, token, accountUid);
+            },
+            shouldSkip: project => ShouldSkipTask(project, accountUid),
+            beforeEach: async token => await _blessingOfTheWelkinMoonTask.Start(token),
+            delayBetweenProjects: true);
+        return RunProjectsInPlanScopeAsync(projects, groupName, scripts, runner, ct);
+    }
+
+    internal static Task<PlanScriptGroupResult> RunProjectsInPlanScopeAsync(IEnumerable<ScriptGroupProject> projects,
+        string groupName, IReadOnlyDictionary<string, PlanScriptSource> scripts, PlanScriptGroupRunner runner, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var enabled = PlanScriptGroupRunner.RequireEnabledProjects(projects, groupName);
+        return runner.RunAsync(ReloadScriptProjects(enabled, scripts), groupName, ct);
+    }
+
+    private async Task ExecuteProject(ScriptGroupProject project, bool inPlan = false, CancellationToken ct = default, string? accountUid = null)
     {
         RunnerContext.Instance.CurrentScriptProject = project;
         if (project.Type == "Javascript")
@@ -536,30 +567,30 @@ public partial class ScriptService : IScriptService
             var hasSettingsBeforeRun = project.JsScriptSettingsObject != null;
             try
             {
-                await project.Run();
+                await project.Run(inPlan, ct, accountUid);
             }
             finally
             {
-                SaveScriptGroupAfterJsRun(project, hasSettingsBeforeRun);
+                if (!inPlan) SaveScriptGroupAfterJsRun(project, hasSettingsBeforeRun);
             }
         }
         else if (project.Type == "KeyMouse")
         {
             _logger.LogInformation("→ 开始执行键鼠脚本: {Name}", project.Name);
             if (RunnerContext.Instance.IsPreExecution) _logger.LogInformation("此任务为优先执行任务！");
-            await project.Run();
+            await project.Run(inPlan, ct, accountUid);
         }
         else if (project.Type == "Pathing")
         {
             _logger.LogInformation("→ 开始执行地图追踪任务: {Name}", project.Name);
             if (RunnerContext.Instance.IsPreExecution) _logger.LogInformation("此任务为优先执行任务！");
-            await project.Run();
+            await project.Run(inPlan, ct, accountUid);
         }
         else if (project.Type == "Shell")
         {
             _logger.LogInformation("→ 开始执行shell: {Name}", project.Name);
             if (RunnerContext.Instance.IsPreExecution) _logger.LogInformation("此任务为优先执行任务！");
-            await project.Run();
+            await project.Run(inPlan, ct, accountUid);
         }
     }
 

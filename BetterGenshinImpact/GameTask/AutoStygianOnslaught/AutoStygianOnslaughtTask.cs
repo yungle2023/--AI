@@ -150,7 +150,11 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         );
     }
 
-    public async Task Start(CancellationToken ct)
+    public Task Start(CancellationToken ct) => RunAsync(ct, requireCompletion: false);
+
+    internal Task RunInPlanAsync(CancellationToken ct) => RunAsync(ct, requireCompletion: true);
+
+    private async Task RunAsync(CancellationToken ct, bool requireCompletion)
     {
         _lowerHeadThenWalkToTask = new LowerHeadThenWalkToTask("chest_tip.png", 20000);
         Initialize(ct, StygianState.Unknown);
@@ -165,15 +169,17 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         }
         catch (TaskCanceledException)
         {
-            // do nothing
+            if (requireCompletion) throw;
         }
         catch (Exception e)
         {
+            if (requireCompletion) throw;
             Logger.LogInformation(e.Message);
         }
 
         if (!shouldContinuePostProcessing)
         {
+            if (requireCompletion) throw new InvalidOperationException("幽境危战活动未进入战斗阶段。");
             Notify.Event(NotificationEvent.DomainEnd).Success($"{Name}结束");
             return;
         }

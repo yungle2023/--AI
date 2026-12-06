@@ -16,6 +16,14 @@ public static class AgentOperations
     public const string GetRun = "agent.getRun";
     public const string StopRun = "agent.stopRun";
 
+    public const string ListPlanTemplates = "agent.listPlanTemplates";
+    public const string GetPlan = "agent.getPlan";
+    public const string ImportPlan = "agent.importPlan";
+    public const string SavePlan = "agent.savePlan";
+    public const string PreflightPlan = "agent.preflightPlan";
+    public const string SubmitPlan = "agent.submitPlan";
+    public const string ListRuns = "agent.listRuns";
+
     public static readonly string[] Supported =
     [
         Hello,
@@ -24,11 +32,23 @@ public static class AgentOperations
         SetSetting,
         SubmitRun,
         GetRun,
-        StopRun
+        StopRun,
+        ListPlanTemplates,
+        GetPlan,
+        ImportPlan,
+        SavePlan,
+        PreflightPlan,
+        SubmitPlan,
+        ListRuns
     ];
 }
 
 public sealed record AgentSettingValue(string Key, bool Value, long CurrentRevision, bool? Saved = null);
+
+internal static class AgentTaskIds
+{
+    internal const string StartGame = "start_game";
+}
 
 /// <summary>
 /// AI 提交的独立运行记录生命周期状态。
@@ -49,8 +69,17 @@ public static class AgentRunStates
 /// <summary>
 /// 单次任务运行的实时或持久化快照（<c>submit_run</c> / <c>get_run</c> / <c>stop_run</c> 共用）。
 /// </summary>
-public sealed class AgentRunSnapshot
+public sealed record AgentRunSnapshot
 {
+    public string RunKind { get; init; } = "solo_task";
+    public string? Uid { get; init; }
+    public string? Day { get; init; }
+    public string? PlanId { get; init; }
+    public long? PlanRevision { get; init; }
+    public string? TemplateName { get; init; }
+    public AgentInputAsset[]? Assets { get; init; }
+    public AgentRunStepSnapshot[]? Steps { get; init; }
+
     public string RunId { get; init; } = string.Empty;
 
     public string? ClientRequestId { get; init; }
@@ -135,6 +164,9 @@ public sealed class AgentHelloResponse
     public bool Ready { get; init; }
 
     public bool Busy { get; init; }
+
+    public bool? AllowWrite { get; init; }
+    public bool? AllowExecute { get; init; }
 
     public bool AgentEnabled { get; init; } = true;
 

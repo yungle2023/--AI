@@ -9,6 +9,7 @@ using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service.Interface;
+using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.View;
 using BetterGenshinImpact.View.Pages;
 using BetterGenshinImpact.View.Windows;
@@ -481,8 +482,9 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
 
     private void ModifyFolderSecurity()
     {
-        // 检查程序是否位于C盘
-        if (Global.StartUpPath.StartsWith(@"C:", StringComparison.OrdinalIgnoreCase))
+        // 正式安装目录需要保持受保护的程序文件。
+        if (Global.StartUpPath.StartsWith(@"C:", StringComparison.OrdinalIgnoreCase) &&
+            !AgentStartupAuthorization.IsFormalInstall(Global.StartUpPath))
         {
             // 修改文件夹权限
             SecurityControlHelper.AllowFullFolderSecurity(Global.StartUpPath);

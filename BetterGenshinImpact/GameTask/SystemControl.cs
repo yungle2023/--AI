@@ -259,9 +259,10 @@ public class SystemControl
         }
         else
         {
-            Process.Start(new ProcessStartInfo(path)
+            // BetterGI 已获 Windows 授权。直接启动游戏程序，让子进程继承权限。
+            using var gameProcess = Process.Start(new ProcessStartInfo(path)
             {
-                UseShellExecute = true,
+                UseShellExecute = !string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase),
                 Arguments = arg,
                 WorkingDirectory = workdir
             });
