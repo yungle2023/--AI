@@ -1,14 +1,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $DistRoot,
-    [Parameter(Mandatory)][string] $MakeMicaPath
+    [Parameter(Mandatory)][string] $KachinaBuilderPath,
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')][string] $Repository
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $dist = Get-Item -LiteralPath $DistRoot
-$makeMica = (Resolve-Path -LiteralPath $MakeMicaPath).Path
-$sevenZip = Join-Path $root 'Build/MicaSetup.Tools/7-Zip/7z.exe'
+$builder = (Resolve-Path -LiteralPath $KachinaBuilderPath).Path
 $installer = Join-Path $dist.Parent.FullName ($dist.Name + '_Setup.exe')
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('bettergi-modular-setup-' + [Guid]::NewGuid().ToString('N'))
 
@@ -32,22 +32,18 @@ if (Test-Path -LiteralPath $userRoot) {
 }
 
 New-Item -ItemType Directory -Path $stage | Out-Null
-Push-Location $dist.FullName
-try {
-    & $sevenZip a -t7z -mx=3 (Join-Path $stage 'publish.7z') '*'
-    if ($LASTEXITCODE -ne 0) { throw '安装载荷压缩失败' }
-}
-finally { Pop-Location }
+$metadataPath = Join-Path $stage 'metadata.json'
+$dataDir = Join-Path $stage 'data'
+$configPath = Join-Path $stage 'config.json'
+$version = (Get-Item -LiteralPath (Join-Path $dist.FullName $manifest.mainExecutable)).VersionInfo.ProductVersion.Split('+')[0]
+$config = Get-Content -Raw -LiteralPath (Join-Path $root 'Build/kachina.config.json') | ConvertFrom-Json
+$config.runtimes = @($config.runtimes | Where-Object { $_ -ne 'Microsoft.DotNet.DesktopRuntime.8' })
+$config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $configPath -Encoding utf8
 
-Copy-Item -LiteralPath (Join-Path $root 'Build/micasetup.json'), (Join-Path $root 'LICENSE') -Destination $stage
-$icons = New-Item -ItemType Directory -Path (Join-Path $stage 'img')
-Copy-Item -Path (Join-Path $root 'Build/micasetup/*') -Destination $icons.FullName
-Push-Location $stage
-try {
-    & $makeMica micasetup.json
-    if ($LASTEXITCODE -ne 0) { throw 'MicaSetup 打包失败' }
-    Copy-Item -LiteralPath 'BetterGI.Modular_Setup.exe' -Destination $installer
-}
-finally { Pop-Location }
+& $builder gen -i $dist.FullName -m $metadataPath -o $dataDir -r $Repository -t $version -j 6
+if ($LASTEXITCODE -ne 0) { throw '生成安装载荷失败' }
+& $builder pack -c $configPath -m $metadataPath -d $dataDir -o $installer `
+    --icon (Join-Path $root 'Build/micasetup/FaviconSetup.ico')
+if ($LASTEXITCODE -ne 0) { throw 'Kachina 安装程序打包失败' }
 
 Get-FileHash -Algorithm SHA256 -LiteralPath $installer
