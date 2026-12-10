@@ -73,7 +73,9 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
         var pipe = $"BetterGI.Modular.v2.plan-{Guid.NewGuid():N}.root";
         var session = Process.GetCurrentProcess().SessionId;
         var handler = new AgentRequestHandler(new InstanceContext(BetterGiInstanceType.Primary, pipe, session),
-            () => true, _configService.ReadCurrentRevision, isAgentEnabled: () => _config.AgentAccessConfig.Enabled,
+            () => true, _configService.ReadCurrentRevision,
+            isTaskBusy: () => semaphore.CurrentCount == 0 || runs.HasActiveRun,
+            isAgentEnabled: () => _config.AgentAccessConfig.Enabled,
             getInstallRoot: () => _tempRoot, configService: _configService, runService: runs, plans: plans);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var server = AgentIpcAndBridgeTests.RunModularPipeLoopAsync(pipe, handler, session, cts.Token);
@@ -110,6 +112,9 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             Assert.True((bool)submitted["success"]!);
             var runId = (string)submitted["run"]!["runId"]!;
             _config.AgentAccessConfig.AllowExecute = false;
+            var startApp = await Call("start_app", new { });
+            Assert.True((bool)startApp["success"]!);
+            Assert.Equal(AgentConnectionStates.Running, (string?)startApp["state"]);
             Assert.Equal("agent_execute_denied", (string?)(await Call("submit_run", new { taskId = "auto_cook" }))["errorCode"]);
             Assert.Equal("agent_execute_denied", (string?)(await Call("submit_plan", new { uid, day, expectedPlanRevision = 1 }))["errorCode"]);
             var recent = await Call("list_runs", new { planId = $"{uid}/{day}", limit = 1 });

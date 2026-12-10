@@ -66,7 +66,8 @@ public partial class App : Application
 #else
     private static readonly bool BoardPreviewOnly = Array.IndexOf(Environment.GetCommandLineArgs(), "--board-preview") >= 0;
 #endif
-    private static readonly IHost _host = BoardPreviewOnly ? null! : Host.CreateDefaultBuilder()
+    private static readonly bool RevokeStartupAuthOnly = Array.IndexOf(Environment.GetCommandLineArgs(), "--revoke-startup-auth") >= 0;
+    private static readonly IHost _host = (BoardPreviewOnly || RevokeStartupAuthOnly) ? null! : Host.CreateDefaultBuilder()
         .CheckIntegration()
         .UseElevated()
         .UseInstanceIpc()
@@ -327,6 +328,52 @@ public partial class App : Application
             return;
         }
 
+        if (RevokeStartupAuthOnly)
+        {
+            base.OnStartup(e);
+            if (!RuntimeHelper.IsElevated)
+            {
+                try
+                {
+                    using var elevatedProcess = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "BetterGI.exe"),
+                        WorkingDirectory = AppContext.BaseDirectory,
+                        Arguments = "--revoke-startup-auth",
+                        UseShellExecute = true,
+                        Verb = "runas"
+                    });
+                    if (elevatedProcess is null)
+                    {
+                        Environment.Exit(1);
+                        return;
+                    }
+
+                    elevatedProcess.WaitForExit();
+                    Environment.Exit(elevatedProcess.ExitCode);
+                }
+                catch
+                {
+                    Environment.Exit(1);
+                }
+
+                return;
+            }
+
+            try
+            {
+                AgentStartupAuthorization.Disable(AppContext.BaseDirectory);
+                Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Shutdown(1);
+            }
+
+            return;
+        }
+
         Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.Normal;
         // Wine 平台适配
         WinePlatformAddon.ApplyApplicationConfig();
@@ -396,7 +443,7 @@ public partial class App : Application
     protected override async void OnExit(ExitEventArgs e)
     {
         base.OnExit(e);
-        if (BoardPreviewOnly) return;
+        if (BoardPreviewOnly || RevokeStartupAuthOnly) return;
 
         ConsoleHelper.WriteLine("BetterGI 应用程序正在关闭...");
 

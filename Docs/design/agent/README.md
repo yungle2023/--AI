@@ -25,7 +25,7 @@
 Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写入默认桌面配置 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`。首次写入注册 `bettergi_modular` 的本机 stdio 桥接，已有注册只更新该条目的启动路径。写入后重启 DSH 桌面应用，再从新对话使用。
 
 1. **AI 客户端 ↔ `BetterGI.McpBridge.exe`（MCP over stdio）**
-   - 桥接工程目标框架为 `net8.0`（控制台 `Exe`、`asInvoker` 普通权限、`SelfContained=false`、`PublishSingleFile=true`、`DebugType=embedded`），与主程序共用本机已有的 `.NET 8 Desktop Runtime`，不引入 Node.js 或 `Microsoft.AspNetCore.App`（单文件产物实测约 6.2 MB，无独立 `.pdb` 文件）。
+   - 桥接工程目标框架为 `net8.0`（控制台 `Exe`、`asInvoker` 普通权限、`PublishSingleFile=true`、`DebugType=embedded`），不引入 Node.js 或 `Microsoft.AspNetCore.App`（无独立 `.pdb` 文件）。开发期 `tools/build.ps1` 构建为非自包含以便快速迭代；正式分发脚本 `tools/publish-dist.ps1` 将主程序与桥接均按 `--self-contained true`（含 `IncludeNativeLibrariesForSelfExtract=true`）发布，随离线安装包自带 .NET 8 运行时。
    - 自身路径通过 `Environment.ProcessPath` 解析；部署在 `<InstallRoot>\Automation\BetterGI.McpBridge.exe` 时，其父目录即为 `<InstallRoot>`。
    - 即使 `BetterGI.exe` 未启动，桥接仍能完成 MCP 握手并向客户端准确返回状态（`running` / `installed_not_running` / `unresponsive` / `not_installed`）。
 2. **`BetterGI.McpBridge.exe` ↔ `BetterGI.exe`（Windows 命名管道 IPC v2）**
@@ -41,11 +41,12 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 2. 新增 `agent.*` 操作或在响应 DTO 中新增可选字段，**不升** `apiVersion`；
 3. 修改或移除既有字段语义、改变既有操作契约时，才递增 `apiVersion`。
 
-### 已实现操作
-- `agent.hello`：返回渠道标识、安装目录、用户目录、产品版本、PID、Session、管道名、启动时间、`apiVersion`、`ready`、`busy`、`configRevision` 及支持的操作列表（MCP 工具：`get_instance`）。
+### 已实现操作（14 项 IPC 操作 / 16 项 MCP 工具）
+- `agent.hello`：返回渠道标识、安装目录、用户目录、产品版本、PID、Session、管道名、启动时间、`apiVersion`、`ready`、`busy`、`agentEnabled`、`allowWrite`、`allowExecute`、`configRevision` 及支持的操作列表（MCP 工具：`get_instance`）。
 - `agent.capabilities`：动态从程序集 `ISoloTask`、`ITaskTrigger` 与 `AllConfig` 配置节生成能力清单，并标注当前允许投递的白名单独立任务（`runnable=true` / `runnableTasks`，MCP 工具：`list_capabilities`）。
-- `agent.getSetting` / `agent.setSetting`：分别通过 MCP 工具 `get_setting` 和 `set_setting` 提供白名单可逆设置读写。
-- `agent.submitRun` / `agent.getRun` / `agent.stopRun`：分别通过 MCP 工具 `submit_run`、`get_run` 和 `stop_run` 提供会话解耦的任务投递、运行状态/历史查询与精确取消。
+- `agent.getSetting` / `agent.setSetting`：分别通过 MCP 工具 `get_setting` 和 `set_setting` 提供白名单可逆设置读写（受 `AllowWrite` 控制）。
+- `agent.submitRun` / `agent.getRun` / `agent.stopRun`：分别通过 MCP 工具 `submit_run`、`get_run` 和 `stop_run` 提供会话解耦的任务投递、运行状态/历史查询与精确取消；另由桥接暴露两个冷启动工具：`start_app`（仅按免 UAC 授权唤醒 BetterGI 本体并等待就绪，不拉起原神，受 `AgentEnabled` 控制、不受 `AllowExecute` 限制）和 `start_game`（就绪后再投递 `taskId="start_game"` 启动原神与截图器）。
+- `agent.listPlanTemplates` / `agent.getPlan` / `agent.importPlan` / `agent.savePlan` / `agent.preflightPlan` / `agent.submitPlan` / `agent.listRuns`：分别通过 MCP 工具 `list_plan_templates`、`get_plan`、`import_plan`、`save_plan`、`preflight_plan`、`submit_plan` 和 `list_runs` 提供目标看板账号计划的目录发现、读写导入、离线预检、版本绑定投递与按 `planId` 查询运行历史（写入受 `AllowWrite` 控制，投递受 `AllowExecute` 控制）。
 
 ## 4. `configRevision` 语义
 
@@ -86,20 +87,20 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 `list_runs(planId, limit)` 只读查本实例计划运行，默认 10 条，最多 50 条。返回 `runs` 数组，每项含 `runId`、`planId`、`planRevision`、`createdAt`、`state`。4A 的 `AllowExecute` 同时管旧 `submit_run` 与新 `submit_plan`，启动被拒返回 `agent_execute_denied`。`Enabled` 打开时仍可按运行号停止。总开关关闭后远程查停返回 `agent_disabled_by_user`，已有运行继续，本机看板可停。
 
 - `get_plan(uid?, day?)` 返回单日计划和 `planRevision`。省略 UID 时返回全部已登记账号的当日概览。省略日期时使用服务器时区的 04:00 游戏日边界。UID 是 9 至 10 位 ASCII 数字字符串，上限为 `2147483647`。
-- `save_plan` 保存有序步骤数组。新增步骤可省略 `stepId` 并由本体分配，修改已有步骤时应传回原 ID。本体在步骤 ID、驱动和入口一致时保留步骤设置，并保留计划的配置关联及有效起点。保存步骤时也可附带 `accountNote`。单独登记账号可使用 `registerAccount=true`、`uid` 和可选的 `accountNote`，省略 `steps` 和 `expectedPlanRevision`。新计划的预期修订号为 0，过期写入或提交返回 `plan_revision_conflict` 和当前计划及修订号。
-- `preflight_plan` 在离线状态可查询静态输入和写入、启动权限。从计划标记的起点开始检查启用步骤。已有步骤设置直接采用保存的设置。旧计划中只有需要配置且无步骤设置的任务才读取绑定模板，缺失时返回 `template_required` 或 `template_not_found`。无启用项目的配置组返回 `empty_script_group`。配置组内启用的 Shell 项目返回 `unsupported_shell_project`。
-- `submit_plan(uid, day?, expectedPlanRevision, clientRequestId?)` 返回运行报告。重试键与运行种类、任务标识和计划 ID 绑定。运行记录含提交时版本、分步状态及输入摘要。配置组遵循组内项目启停和跳过规则，按 UID 查询已完成记录。起点之前的启用步骤记为 `skipped_before_start`，按规则未运行的步骤记为 `skipped`，部分项目跳过时记录执行次数与跳过次数。脚本异常和空配置组保留失败原因。外部优先配置组和自动重启宿主仅用于原调度入口。
+- `save_plan` 保存有序步骤数组。新增步骤可省略 `stepId` 并由本体分配，修改已有步骤时应传回原 ID。本体在步骤 ID、驱动和入口一致时保留步骤设置，并保留计划的配置关联及有效起点；新增无设置的可编辑内置步骤时自动按同类/配置/模板/默认值初始化 `OfflineSettingsJson`。保存步骤时也可附带 `accountNote`。单独登记账号可使用 `registerAccount=true`、`uid` 和可选的 `accountNote`，省略 `steps` 和 `expectedPlanRevision`。线上传输的 `plan` 精简掉冗长 `offlineSettingsJson` 原始大文本，并在 `parameterSource` 返回可读摘要。新计划的预期修订号为 0，过期写入或提交返回 `plan_revision_conflict` 和当前计划及修订号。
+- `preflight_plan` 在离线状态可查询静态输入、起点信息（`startStepId`、`skippedBeforeStartCount`）以及写入/启动权限。从计划标记的起点开始检查启用步骤。已有步骤设置直接采用保存的设置。旧计划中只有需要配置且无步骤设置的任务才读取绑定模板，缺失时返回 `template_required` 或 `template_not_found`。无启用项目的配置组返回 `empty_script_group`。配置组内启用的 Shell 项目返回 `unsupported_shell_project`。
+- `submit_plan(uid, day?, expectedPlanRevision, clientRequestId?)` 返回运行报告。重试键与运行种类、任务标识和计划 ID 绑定。运行记录含提交时版本、分步状态及输入摘要。从非零起点启动的计划运行在全步骤成功（`succeeded`）完成后自动清空当日计划的 `OfflineNextStepId`（失败或取消则保留以便续跑）。配置组遵循组内项目启停和跳过规则，按 UID 查询已完成记录。起点之前的启用步骤记为 `skipped_before_start`，按规则未运行的步骤记为 `skipped`，部分项目跳过时记录执行次数与跳过次数。脚本异常和空配置组保留失败原因。外部优先配置组和自动重启宿主仅用于原调度入口。
 
 本机快捷方式和旧脚本仍可用 `startOneDragon [配置名]`，它使用原一条龙的配置及执行器。要从命令行或 AI 执行看板保存的安排，请提交该账号与日期的 `submit_plan`。
 - `AllowWrite` 管理外部设置写入、计划导入和计划保存。关闭时写入返回 `agent_write_denied`。本机看板直接读取和操作进程内服务。
 
 ## Windows 启动授权
 
-正式安装版在「连接 AI」提供「开启免 UAC 启动」和「撤销授权」。从 Program Files 中的 BetterGI.Modular 安装打开软件，完成首次 Windows 授权，再在页面确认开启。安装目录生成「BetterGI.Modular（免 UAC 启动）」快捷方式。软件完全退出后，用此快捷方式打开。
+任何本地固定磁盘上满足父目录安全要求（祖先链无重解析点、所有者受信任、无非管理员删除子目录权限，且不在个人/临时/源码构建目录中）的安装版均可在「连接 AI」提供「开启免 UAC 启动」和「撤销授权」。在安装目录以管理员身份打开软件并确认开启时，软件会主动将安装根目录与受控程序文件（含生成的「BetterGI.Modular（免 UAC 启动）」快捷方式）的 NTFS 所有者归位为 `BUILTIN\Administrators` 并收紧继承写权限，再注册与当前 Windows 用户 SID 及安装路径绑定的按需提权启动任务。软件完全退出后，可用该快捷方式、随包 MCP 的 `start_app`（仅唤醒本体）或 `start_game`（唤醒后启动原神与截图器）直接启动。
 
-启动授权只绑定当前 Windows 用户和正式安装位置。专用快捷方式或随包 MCP 的 `start_game` 按需触发已授权的启动任务。桥接等待当前安装的主实例就绪后，提交「启动原神与截图器」并返回 `runId`，由本体校验 AI 接入和启动权限。撤销后，桥接无法再唤醒完全退出的软件。状态查询始终只读。启用前检查程序目录及文件的写权限。已有安装若继承了旧版放宽的权限，使用新的正式安装包安装到受保护的目录。卸载前可在「连接 AI」撤销授权。
+启动授权只绑定当前 Windows 用户与所注册的安装位置；若换目录重装导致任务路径不一致，「连接 AI」页仍保持「撤销授权」可用，亦可使用无界面参数 `BetterGI.exe --revoke-startup-auth` 清理授权任务与匹配快捷方式。状态查询始终只读。唤醒触发前会复核祖先目录与核心可执行/配置路径权限（跳过高速缓存与日志子目录）。卸载前建议先在「连接 AI」撤销授权或通过 `--revoke-startup-auth` 清理。
 
-在桌面开发目录运行时，可从已经打开的 BetterGI 使用 `start_game`。更换随包桥接后，已有 AI 客户端需要重连或重启才能读到新工具。
+在桌面/源码开发目录运行时，不能注册免 UAC 授权，可从已经打开的 BetterGI 使用 `start_game`。更换随包桥接后，已有 AI 客户端需要重连或重启才能读到新工具。
 
 ## 6. 分发包清单（`Automation/manifest.json`）
 

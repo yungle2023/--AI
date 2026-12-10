@@ -32,6 +32,7 @@ public partial class TargetBoardViewModel : ViewModel
 
     [ObservableProperty] private string _newUid = "";
     [ObservableProperty] private string _newNote = "";
+    [ObservableProperty] private string _addAccountError = "";
     [ObservableProperty] private bool _showAddAccount;
     [ObservableProperty] private bool _showDeleteAccount;
     [ObservableProperty] private string _deleteAccountLabel = "";
@@ -44,6 +45,7 @@ public partial class TargetBoardViewModel : ViewModel
     [ObservableProperty] private string _heading = "";
     [ObservableProperty] private int _selectedTab;
     [ObservableProperty] private string _status = "";
+    [ObservableProperty] private bool _hasExternalConflict;
     [ObservableProperty] private string _runSummary = "暂无运行记录";
     [ObservableProperty] private string _activeRunText = "";
     [ObservableProperty] private string[] _assetChanges = [];
@@ -55,6 +57,8 @@ public partial class TargetBoardViewModel : ViewModel
 
     public bool HasSelectedStep => SelectedStep is not null;
     public bool HasActiveRunText => !string.IsNullOrWhiteSpace(ActiveRunText);
+    public bool HasStatus => !string.IsNullOrWhiteSpace(Status);
+    public bool HasAddAccountError => !string.IsNullOrWhiteSpace(AddAccountError);
     public bool ShowStepEditor => SelectedStep is { HasEditor: true };
     public bool ShowStepEmptyState => HasSelectedStep && !ShowStepEditor;
 
@@ -65,6 +69,8 @@ public partial class TargetBoardViewModel : ViewModel
     }
 
     partial void OnActiveRunTextChanged(string value) => OnPropertyChanged(nameof(HasActiveRunText));
+    partial void OnStatusChanged(string value) => OnPropertyChanged(nameof(HasStatus));
+    partial void OnAddAccountErrorChanged(string value) => OnPropertyChanged(nameof(HasAddAccountError));
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
     private bool _dirty;
@@ -142,30 +148,50 @@ public partial class TargetBoardViewModel : ViewModel
     [RelayCommand]
     private void BeginAddAccount()
     {
-        NewNote = NewUid = "";
+        AddAccountError = NewNote = NewUid = "";
         ShowAddAccount = true;
     }
 
     [RelayCommand]
     private void CancelAddAccount()
     {
-        NewNote = NewUid = "";
+        AddAccountError = NewNote = NewUid = "";
         ShowAddAccount = false;
     }
 
     [RelayCommand]
-    private void ConfirmAddAccount() => Guard(() =>
+    private void ConfirmAddAccount()
     {
-        var uid = NewUid.Trim();
-        _plans.Register(
-            uid,
-            string.IsNullOrWhiteSpace(NewNote) ? null : NewNote.Trim());
-        NewNote = NewUid = "";
-        ShowAddAccount = false;
-        RefreshCatalog();
-        RefreshOverview();
-        Status = $"已登记 UID {uid}";
-    });
+        try
+        {
+            var uid = NewUid.Trim();
+            _plans.Register(
+                uid,
+                string.IsNullOrWhiteSpace(NewNote) ? null : NewNote.Trim());
+            AddAccountError = NewNote = NewUid = "";
+            ShowAddAccount = false;
+            RefreshCatalog();
+            RefreshOverview();
+            Status = $"已登记 UID {uid}";
+        }
+        catch (PlanException ex)
+        {
+            AddAccountError = $"{ex.Message}（{ex.Code}）";
+            Status = AddAccountError;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            AddAccountError = ex.Message;
+            Status = ex.Message;
+        }
+    }
+
+    [RelayCommand]
+    private void DismissStatus()
+    {
+        Status = "";
+        HasExternalConflict = false;
+    }
 
     [RelayCommand]
     private void AskDeleteAccount(PlanOverviewRow? row)
@@ -222,6 +248,7 @@ public partial class TargetBoardViewModel : ViewModel
         if (!DiscardDraft()) return;
         Editing = false;
         Dirty = false;
+        HasExternalConflict = false;
         _planId = null;
         Status = "";
         RefreshCatalog();
@@ -254,6 +281,7 @@ public partial class TargetBoardViewModel : ViewModel
         ReplaceRows(plan?.Steps ?? []);
         OpenOfflineConfigurations(plan);
         Dirty = false;
+        HasExternalConflict = false;
         Heading = $"{planId}  ·  {(plan == null ? "未保存" : $"v{plan.PlanRevision}")}";
         if ((SelectedConfiguration?.Name ?? plan?.TemplateName) is { } name) Heading += $"  ·  {name}";
         _latest = null;
@@ -282,7 +310,10 @@ public partial class TargetBoardViewModel : ViewModel
             if (!Editing) return;
             if (plan.PlanId != _planId || plan.PlanRevision <= Revision) return;
             if (Dirty)
-                Status = $"计划已在别处更新至 v{plan.PlanRevision}。已保留本地草稿，请刷新核对。";
+            {
+                HasExternalConflict = true;
+                Status = $"计划已在别处更新至 v{plan.PlanRevision}。已保留本地草稿，可点击右侧「重新加载」放弃草稿并读取最新版。";
+            }
             else
                 Apply(plan, plan.PlanId);
         });
@@ -299,7 +330,22 @@ public partial class TargetBoardViewModel : ViewModel
     private void Save() => Guard(() =>
     {
         if (!EnsureCurrentSelection()) return;
-        var plan = _plans.Save(SelectedUid!, Day, Revision, Steps.Select(s => s.Value).ToArray(), "user",
+        var stepsToSave = Steps.Select(row =>
+        {
+            var value = row.Value;
+            if (_plan?.TemplateName is null && value.OfflineSettingsJson is null && row.Config is not null)
+            {
+                var json = row.Config.Serialize();
+                return value with
+                {
+                    OfflineSettingsJson = json,
+                    ParameterSource = PlanService.DescribeStepParameterSource(value.DriverType, value.EntryRef, null, json)
+                };
+            }
+
+            return value;
+        }).ToArray();
+        var plan = _plans.Save(SelectedUid!, Day, Revision, stepsToSave, "user",
             offlineConfigurationId: _appliedConfigurationId, offlineNextStepId: _nextStepId);
         Apply(plan, plan.PlanId);
         Status = $"计划已保存至 v{plan.PlanRevision}。";
@@ -311,10 +357,15 @@ public partial class TargetBoardViewModel : ViewModel
         {
             if (!EnsureCurrentSelection()) return;
             var templateName = _plan?.TemplateName;
-            var newSteps = entries.Select(entry => new AgentPlanStep($"step_{Guid.NewGuid():N}", entry.DriverType,
-                entry.EntryRef, entry.DisplayName, true, PlanService.Source(entry.DriverType, entry.EntryRef, templateName),
-                entry.DriverType == PlanService.Builtin && OfflineBoardSettings.HasEditor(entry.EntryRef)
-                    ? CreateNewStepSettings(entry.EntryRef, templateName) : null)).ToArray();
+            var newSteps = entries.Select(entry =>
+            {
+                var settingsJson = entry.DriverType == PlanService.Builtin && OfflineBoardSettings.HasEditor(entry.EntryRef)
+                    ? CreateNewStepSettings(entry.EntryRef, templateName)
+                    : null;
+                return new AgentPlanStep($"step_{Guid.NewGuid():N}", entry.DriverType, entry.EntryRef, entry.DisplayName, true,
+                    PlanService.DescribeStepParameterSource(entry.DriverType, entry.EntryRef, templateName, settingsJson),
+                    settingsJson);
+            }).ToArray();
             foreach (var step in newSteps) AddRow(step);
             if (newSteps.Length > 0)
             {
@@ -516,12 +567,24 @@ public sealed partial class PlanStepRow : ObservableObject
 
     public string Kind => _step.DriverType == PlanService.Group ? "配置组" : "内置任务";
     public string EntryRef => _step.EntryRef;
-    public string ParameterSource => _step.ParameterSource;
-    public AgentPlanStep Value => _step with
+    public string ParameterSource => Value.ParameterSource;
+    public AgentPlanStep Value
     {
-        Enabled = Enabled, DisplayName = DisplayName,
-        OfflineSettingsJson = _settingsChanged ? Config?.Serialize() : _step.OfflineSettingsJson
-    };
+        get
+        {
+            var json = _settingsChanged ? Config?.Serialize() : _step.OfflineSettingsJson;
+            var source = _settingsChanged
+                ? PlanService.DescribeStepParameterSource(_step.DriverType, _step.EntryRef, null, json)
+                : _step.ParameterSource;
+            return _step with
+            {
+                Enabled = Enabled,
+                DisplayName = DisplayName,
+                OfflineSettingsJson = json,
+                ParameterSource = source
+            };
+        }
+    }
 
     public PlanStepRow(AgentPlanStep step, View.AutoFightViewModel? strategies = null, OfflineBoardSettings? initial = null)
     {

@@ -45,7 +45,25 @@
                                Visibility="{Binding IsLive, Converter={StaticResource VisibleWhenTrue}}" />
                 </StackPanel>
             </Grid>
-            <TextBlock Grid.Row="1" Text="{Binding ActiveRunText}" TextWrapping="Wrap" Margin="0,0,0,4" Visibility="{Binding HasActiveRunText, Converter={StaticResource VisibleWhenTrue}}" />
+            <StackPanel Grid.Row="1">
+                <TextBlock Text="{Binding ActiveRunText}" TextWrapping="Wrap" Margin="0,0,0,4"
+                           Visibility="{Binding HasActiveRunText, Converter={StaticResource VisibleWhenTrue}}" />
+                <Border Margin="0,0,0,6" Padding="10,6" CornerRadius="6"
+                        Background="{DynamicResource ApplicationBackgroundBrush}"
+                        BorderBrush="{DynamicResource SystemAccentColorPrimaryBrush}" BorderThickness="1"
+                        Visibility="{Binding HasStatus, Converter={StaticResource VisibleWhenTrue}}">
+                    <DockPanel LastChildFill="True">
+                        <ui:Button DockPanel.Dock="Right" Content="×" Padding="6,2" Margin="6,0,0,0"
+                                   Command="{Binding DismissStatusCommand}"
+                                   ToolTip="{i18n:T 关闭提示}" AutomationProperties.Name="{i18n:T 关闭看板状态提示}" />
+                        <ui:Button DockPanel.Dock="Right" Content="{i18n:T 重新加载}" Padding="8,2" Margin="8,0,0,0"
+                                   Command="{Binding RefreshPlanCommand}"
+                                   Visibility="{Binding HasExternalConflict, Converter={StaticResource VisibleWhenTrue}}" />
+                        <TextBlock Text="{Binding Status}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                   AutomationProperties.Name="{i18n:T 看板状态提示}" />
+                    </DockPanel>
+                </Border>
+            </StackPanel>
 
             <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                 <ScrollViewer.Style>
@@ -383,7 +401,9 @@
                         <TextBlock Text="{i18n:T UID}" Margin="0,0,0,4"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                         <ui:TextBox Text="{Binding NewUid, UpdateSourceTrigger=PropertyChanged}"
-                                    PlaceholderText="{i18n:T 9 至 10 位完整 UID}" Margin="0,0,0,10" />
+                                    PlaceholderText="{i18n:T 9 至 10 位完整 UID}" Margin="0,0,0,8" />
+                        <TextBlock Text="{Binding AddAccountError}" Foreground="#FFE05A5A" TextWrapping="Wrap" Margin="0,0,0,8"
+                                   Visibility="{Binding HasAddAccountError, Converter={StaticResource VisibleWhenTrue}}" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                             <ui:Button Content="{i18n:T 确认}" Width="70" Margin="0,0,8,0"
                                        Command="{Binding ConfirmAddAccountCommand}" />

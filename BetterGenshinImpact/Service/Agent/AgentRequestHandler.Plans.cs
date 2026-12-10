@@ -70,7 +70,7 @@ internal sealed partial class AgentRequestHandler
                 {
                     var plans = _plans.Catalog().Accounts.Select(account =>
                     {
-                        try { return new { uid = account, plan = _plans.Get(account, day), errorCode = (string?)null, errorMessage = (string?)null }; }
+                        try { return new { uid = account, plan = SanitizePlanForWire(_plans.Get(account, day)), errorCode = (string?)null, errorMessage = (string?)null }; }
                         catch (PlanException ex) { return new { uid = account, plan = (AgentAccountPlan?)null, errorCode = (string?)ex.Code, errorMessage = (string?)ex.Message }; }
                     }).ToArray();
                     return InstanceIpcEnvelope.Response(request, new { day, plans });
@@ -80,12 +80,21 @@ internal sealed partial class AgentRequestHandler
                 if (operation == AgentOperations.GetPlan)
                 {
                     var plan = _plans.Get(uid, day);
-                    return InstanceIpcEnvelope.Response(request, new { uid, day, plan, planRevision = plan?.PlanRevision ?? 0 });
+                    return InstanceIpcEnvelope.Response(request, new { uid, day, plan = SanitizePlanForWire(plan), planRevision = plan?.PlanRevision ?? 0 });
                 }
                 if (operation == AgentOperations.PreflightPlan)
                 {
                     var input = _plans.Preflight(uid, day);
-                    return InstanceIpcEnvelope.Response(request, new { input.Plan.PlanId, input.Plan.PlanRevision, input.Assets, AllowWrite, AllowExecute });
+                    return InstanceIpcEnvelope.Response(request, new
+                    {
+                        input.Plan.PlanId,
+                        input.Plan.PlanRevision,
+                        input.Assets,
+                        StartStepId = input.StartIndex > 0 ? input.Plan.Steps[input.StartIndex].StepId : null,
+                        SkippedBeforeStartCount = input.Plan.Steps.Take(input.StartIndex).Count(s => s.Enabled),
+                        AllowWrite,
+                        AllowExecute
+                    });
                 }
                 if (operation == AgentOperations.SavePlan && data["registerAccount"]?.Type == JTokenType.Boolean &&
                     (bool)data["registerAccount"]! && data["steps"] is null or { Type: JTokenType.Null })
@@ -99,7 +108,7 @@ internal sealed partial class AgentRequestHandler
                     var result = _plans.Import(uid, day, ReadString("templateName") ??
                         throw new PlanException("invalid_asset_ref", "请选择一条龙模板。"), revision,
                         _configService?.CaptureFrozenConfig().Config);
-                    return InstanceIpcEnvelope.Response(request, new { result.Plan, result.Plan.PlanRevision, result.Warnings });
+                    return InstanceIpcEnvelope.Response(request, new { Plan = SanitizePlanForWire(result.Plan), result.Plan.PlanRevision, result.Warnings });
                 }
                 if (operation == AgentOperations.SavePlan)
                 {
@@ -107,9 +116,10 @@ internal sealed partial class AgentRequestHandler
                     string? templateName = null;
                     if (data.Property("templateName", StringComparison.OrdinalIgnoreCase) != null)
                         templateName = ReadString("templateName") ?? "";
+                    var defaults = _configService?.CaptureFrozenConfig().Config;
                     var plan = _plans.Save(uid, day, revision, ReadPlanSteps(data["steps"]), "agent", templateName,
-                        accountNote: ReadString("accountNote"), preserveBoardSettings: true);
-                    return InstanceIpcEnvelope.Response(request, new { plan, plan.PlanRevision });
+                        accountNote: ReadString("accountNote"), preserveBoardSettings: true, defaults: defaults);
+                    return InstanceIpcEnvelope.Response(request, new { plan = SanitizePlanForWire(plan), plan.PlanRevision });
                 }
 
                 if (!AgentRunService.TryNormalizeClientRequestId(ReadString("clientRequestId", "invalid_client_request_id"), out var clientId))
@@ -130,6 +140,11 @@ internal sealed partial class AgentRequestHandler
         }
         return await RunOnUiDispatcherAsync(request, Access, "BetterGI 界面未及时处理计划请求。", ct).ConfigureAwait(false);
     }
+
+    private static AgentAccountPlan? SanitizePlanForWire(AgentAccountPlan? plan) =>
+        plan is null
+            ? null
+            : plan with { Steps = plan.Steps.Select(s => s with { OfflineSettingsJson = null }).ToArray() };
 
     private static AgentPlanStep[] ReadPlanSteps(JToken? token)
     {

@@ -70,5 +70,8 @@ try {
 }
 finally {
     $env:NUGET_PACKAGES = $previousPackages
+    if ($buildRoot -and (Test-Path -LiteralPath $buildRoot)) {
+        Remove-Item -LiteralPath $buildRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Pop-Location
 }

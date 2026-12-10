@@ -90,7 +90,11 @@ public partial class ScriptService : IScriptService
             
         }
 
-        if ((accountUid is null || project.Type == "Pathing") &&
+        var skipFarmingStatsLimit = accountUid is not null &&
+            App.GetService<PlanService>() is { } planService &&
+            planService.Catalog().Accounts.Length > 1;
+        if (!skipFarmingStatsLimit &&
+            (accountUid is null || project.Type == "Pathing") &&
             TaskContext.Instance().Config.OtherConfig.FarmingPlanConfig.Enabled)
         {
             try

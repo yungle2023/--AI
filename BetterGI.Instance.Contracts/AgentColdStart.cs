@@ -12,7 +12,8 @@ internal static class AgentColdStart
         Func<CancellationToken, Task<bool>> launchAsync,
         TimeSpan timeout,
         TimeSpan pollInterval,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool requireAllowExecute = true)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
@@ -27,7 +28,7 @@ internal static class AgentColdStart
             if (status.State == AgentConnectionStates.InstalledNotRunning &&
                 !await launchAsync(token).ConfigureAwait(false))
             {
-                return Error("startup_not_authorized", "尚未开启免 UAC 启动。请在正式安装版的「连接 AI」页开启授权。");
+                return Error("startup_not_authorized", "尚未开启免 UAC 启动。请在受保护安装目录的「连接 AI」页开启授权。");
             }
 
             while (true)
@@ -40,7 +41,7 @@ internal static class AgentColdStart
                     {
                         if (!instance.AgentEnabled)
                             return Error("agent_disabled_by_user", "玩家已在 BetterGI 中关闭 AI 接入。");
-                        if (instance.AllowExecute is false)
+                        if (requireAllowExecute && instance.AllowExecute is false)
                             return Error("agent_execute_denied", "玩家已在 BetterGI 中关闭 AI 启动新运行。");
                         return null;
                     }

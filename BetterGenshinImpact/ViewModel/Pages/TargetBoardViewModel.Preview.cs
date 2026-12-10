@@ -129,6 +129,7 @@ public sealed partial class PlanStepRow
     {
         _settingsChanged = true;
         OnPropertyChanged(nameof(Value));
+        OnPropertyChanged(nameof(ParameterSource));
         OnPropertyChanged(nameof(SettingsSummary));
     }
 }

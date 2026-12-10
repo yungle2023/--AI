@@ -16,6 +16,7 @@ internal sealed record FrozenPlan(AgentAccountPlan Plan, OneDragonFlowConfig? Te
     IReadOnlyDictionary<string, PlanScriptSource> Scripts)
 {
     internal Func<string, string, string, bool>? SaveBossProgress { get; init; }
+    internal Action? ClearStartOnSuccess { get; init; }
 }
 
 internal sealed record PlanScriptSource(string ProjectPath, string ManifestJson, string MainCode);
@@ -36,10 +37,36 @@ public sealed partial class PlanService
                 return frozen with
                 {
                     SaveBossProgress = (stepId, previous, updated) =>
-                        TrySaveBossProgress(frozen.Plan, stepId, previous, updated)
+                        TrySaveBossProgress(frozen.Plan, stepId, previous, updated),
+                    ClearStartOnSuccess = frozen.StartIndex > 0 && frozen.Plan.OfflineNextStepId is { } startId
+                        ? () => TryClearOfflineStart(frozen.Plan, startId)
+                        : null
                 };
             });
         }
+    }
+
+    internal bool TryClearOfflineStart(AgentAccountPlan plan, string consumedStartId)
+    {
+        AgentAccountPlan saved;
+        lock (_sync)
+        {
+            var current = Get(plan.Uid, plan.Day);
+            if (current is null || !string.Equals(current.OfflineNextStepId, consumedStartId, StringComparison.Ordinal))
+                return false;
+
+            saved = current with
+            {
+                OfflineNextStepId = null,
+                PlanRevision = checked(current.PlanRevision + 1),
+                UpdatedAt = DateTimeOffset.UtcNow,
+                UpdatedBy = "run"
+            };
+            AgentRunService.WriteJsonAtomically(PlanPath(plan.Uid, plan.Day), saved);
+        }
+
+        Saved?.Invoke(saved);
+        return true;
     }
 
     internal bool TrySaveBossProgress(AgentAccountPlan plan, string stepId, string previous, string updated)

@@ -482,9 +482,9 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
 
     private void ModifyFolderSecurity()
     {
-        // 正式安装目录需要保持受保护的程序文件。
+        // 受保护或已开启免 UAC 启动授权的目录不能放宽文件夹写权限。
         if (Global.StartUpPath.StartsWith(@"C:", StringComparison.OrdinalIgnoreCase) &&
-            !AgentStartupAuthorization.IsFormalInstall(Global.StartUpPath))
+            !AgentStartupAuthorization.ShouldKeepFolderProtected(Global.StartUpPath))
         {
             // 修改文件夹权限
             SecurityControlHelper.AllowFullFolderSecurity(Global.StartUpPath);

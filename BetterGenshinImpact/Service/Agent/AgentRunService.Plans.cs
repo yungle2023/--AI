@@ -12,6 +12,7 @@ using BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
 using BetterGenshinImpact.GameTask.AutoStygianOnslaught;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.Service.Interface;
+using Newtonsoft.Json;
 
 namespace BetterGenshinImpact.Service.Agent;
 
@@ -204,9 +205,12 @@ public sealed partial class AgentRunService
                 await new AutoDomainTask(domainParam, domainConfig).RunInPlanAsync(ct);
                 break;
             case "auto_stygian_onslaught":
-                if (string.IsNullOrEmpty(config.AutoStygianOnslaughtConfig.StrategyName))
-                    config.AutoStygianOnslaughtConfig.StrategyName = "根据队伍自动选择";
-                await ((AutoStygianOnslaughtTask)DefinitionsById[step.EntryRef].CreateTask!(config)).RunInPlanAsync(ct);
+                var stygian = CloneSection(config.AutoStygianOnslaughtConfig);
+                if (string.IsNullOrEmpty(stygian.StrategyName))
+                    stygian.StrategyName = "根据队伍自动选择";
+                var stygianParam = new AutoStygianOnslaughtParam();
+                stygianParam.SetAutoStygianOnslaughtConfig(stygian);
+                await new AutoStygianOnslaughtTask(stygianParam, ResolvePlanStrategy(stygian.StrategyName)).RunInPlanAsync(ct);
                 break;
             case "auto_boss":
                 var boss = BuildPlanBoss(template, BossProgressCallback(input, step, stepSettings));
@@ -214,11 +218,7 @@ public sealed partial class AgentRunService
                 break;
             case "auto_ley_line_outcrop":
                 if (!template.ShouldRunLeyLineToday()) throw new AgentTaskFailureException("step_skipped", "模板未安排今日地脉花。");
-                var ley = config.AutoLeyLineOutcropConfig;
-                (ley.LeyLineOutcropType, ley.Country) = template.GetLeyLineConfigForToday(ley);
-                ley.IsResinExhaustionMode = template.LeyLineResinExhaustionMode;
-                ley.OpenModeCountMin = template.LeyLineOpenModeCountMin;
-                if (template.LeyLineRunCount > 0) ley.Count = template.LeyLineRunCount;
+                var ley = BuildPlanLeyLineConfig(template, config.AutoLeyLineOutcropConfig);
                 var param = new AutoLeyLineOutcropParam();
                 param.SetAutoLeyLineOutcropConfig(ley);
                 await new AutoLeyLineOutcropTask(param, template.LeyLineOneDragonMode).RunInPlanAsync(ct);
@@ -226,6 +226,19 @@ public sealed partial class AgentRunService
             default: throw new AgentTaskFailureException("unknown_entry", step.EntryRef);
         }
     }
+
+    internal static AutoLeyLineOutcropConfig BuildPlanLeyLineConfig(OneDragonFlowConfig template, AutoLeyLineOutcropConfig baseline)
+    {
+        var ley = CloneSection(baseline);
+        (ley.LeyLineOutcropType, ley.Country) = template.GetLeyLineConfigForToday(ley);
+        ley.IsResinExhaustionMode = template.LeyLineResinExhaustionMode;
+        ley.OpenModeCountMin = template.LeyLineOpenModeCountMin;
+        if (template.LeyLineRunCount > 0) ley.Count = template.LeyLineRunCount;
+        return ley;
+    }
+
+    private static T CloneSection<T>(T section) where T : new() =>
+        JsonConvert.DeserializeObject<T>(JsonConvert.SerializeObject(section)) ?? new();
 
     private static string ResolvePlanStrategy(string? name) =>
         ResolveFightStrategyOrThrow(string.IsNullOrEmpty(name) ? "根据队伍自动选择" : name);

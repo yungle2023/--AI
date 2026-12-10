@@ -40,6 +40,11 @@ public class AgentRunServiceTests
             Assert.Equal(AgentTaskIds.StartGame, await seen.Task.WaitAsync(lifetime.Token));
             var result = await WaitForTerminalAsync(runs, submitted.Run!.RunId);
             Assert.Equal(AgentRunStates.Succeeded, result.State);
+
+            var appResp = await CallMcpToolAsync(bridge, 3, "start_app", new { }, lifetime.Token);
+            Assert.True((bool)appResp["success"]!);
+            Assert.Equal(AgentConnectionStates.Running, (string?)appResp["state"]);
+
             bridge.StandardInput.Close();
             await bridge.WaitForExitAsync(lifetime.Token);
         }
@@ -50,6 +55,43 @@ public class AgentRunServiceTests
             catch (OperationCanceledException) { }
             Directory.Delete(tempRoot, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task EnsureMainUiCoreAsync_WaitsUntilPlayableUiEvenWhenCaptureAlreadyRunning()
+    {
+        var checks = 0;
+        await AgentRunService.EnsureMainUiCoreAsync(
+            waitForMainUi: true,
+            isCaptureReady: () => true,
+            isAtPlayableUi: () => ++checks >= 3,
+            tryRecoverFocusAndDoor: null,
+            timeout: TimeSpan.FromSeconds(2),
+            pollInterval: TimeSpan.FromMilliseconds(5),
+            cancellationToken: CancellationToken.None);
+        Assert.Equal(3, checks);
+
+        var captureStopped = await Assert.ThrowsAsync<AgentTaskFailureException>(() =>
+            AgentRunService.EnsureMainUiCoreAsync(
+                waitForMainUi: true,
+                isCaptureReady: () => false,
+                isAtPlayableUi: () => false,
+                tryRecoverFocusAndDoor: null,
+                timeout: TimeSpan.FromSeconds(2),
+                pollInterval: TimeSpan.FromMilliseconds(5),
+                cancellationToken: CancellationToken.None));
+        Assert.Equal("capture_stopped", captureStopped.ErrorCode);
+
+        var timedOut = await Assert.ThrowsAsync<AgentTaskFailureException>(() =>
+            AgentRunService.EnsureMainUiCoreAsync(
+                waitForMainUi: true,
+                isCaptureReady: () => true,
+                isAtPlayableUi: () => false,
+                tryRecoverFocusAndDoor: null,
+                timeout: TimeSpan.Zero,
+                pollInterval: TimeSpan.FromMilliseconds(5),
+                cancellationToken: CancellationToken.None));
+        Assert.Equal("main_ui_timeout", timedOut.ErrorCode);
     }
 
     [Fact]

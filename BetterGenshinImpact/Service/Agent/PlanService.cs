@@ -180,11 +180,37 @@ public sealed partial class PlanService
 
             for (var index = 0; index < plan.Steps.Length; index++)
             {
-                if (plan.Steps[index] is { DriverType: Group } step)
-                    plan.Steps[index] = step with { ParameterSource = Source(Group, step.EntryRef, plan.TemplateName) };
+                var step = plan.Steps[index];
+                if (step is not null)
+                {
+                    plan.Steps[index] = step with
+                    {
+                        ParameterSource = DescribeStepParameterSource(
+                            step.DriverType, step.EntryRef, plan.TemplateName, step.OfflineSettingsJson)
+                    };
+                }
             }
             return plan;
         }
+    }
+
+    internal static string DescribeStepParameterSource(
+        string driver, string entry, string? template, string? offlineSettingsJson)
+    {
+        if (offlineSettingsJson is not null && driver == Builtin)
+        {
+            try
+            {
+                var summary = OfflineBoardSettings.Parse(offlineSettingsJson).Summary(entry);
+                return string.IsNullOrWhiteSpace(summary) ? "计划保存的任务设置" : $"计划保存的任务设置（{summary}）";
+            }
+            catch (Exception ex) when (ex is PlanException or JsonException)
+            {
+                return "计划保存的任务设置";
+            }
+        }
+
+        return Source(driver, entry, template);
     }
 
     internal static string Source(string driver, string entry, string? template)
@@ -204,7 +230,7 @@ public sealed partial class PlanService
 
     internal AgentAccountPlan Save(string uid, string? day, long expected, AgentPlanStep[] steps, string updatedBy,
         string? template = null, string? offlineConfigurationId = null, string? offlineNextStepId = null,
-        string? accountNote = null, bool preserveBoardSettings = false)
+        string? accountNote = null, bool preserveBoardSettings = false, AllConfig? defaults = null)
     {
         AgentAccountPlan saved;
         bool registered;
@@ -218,8 +244,10 @@ public sealed partial class PlanService
             if (template is null) template = old?.TemplateName;
             else if (template.Length == 0) template = null;
             else AssetName(template);
+            var configurationId = preserveBoardSettings ? old?.OfflineConfigurationId : offlineConfigurationId;
             var previousSteps = preserveBoardSettings ? old?.Steps.ToDictionary(step => step.StepId, StringComparer.Ordinal) : null;
             var ids = new HashSet<string>(StringComparer.Ordinal);
+            var synthesized = new List<AgentPlanStep>();
             steps = steps.Select(s =>
             {
                 if (s is null || string.IsNullOrWhiteSpace(s.StepId) || !ids.Add(s.StepId) ||
@@ -228,11 +256,25 @@ public sealed partial class PlanService
                 AssetName(s.EntryRef);
                 if (previousSteps?.TryGetValue(s.StepId, out var previous) == true &&
                     previous.DriverType == s.DriverType && previous.EntryRef == s.EntryRef)
+                {
                     s = s with { OfflineSettingsJson = previous.OfflineSettingsJson };
-                var source = Source(s.DriverType, s.EntryRef, template);
-                return s with { ParameterSource = s.OfflineSettingsJson is not null ? "计划保存的任务设置" : source };
+                }
+                else if (preserveBoardSettings && s.OfflineSettingsJson is null &&
+                         s.DriverType == Builtin && OfflineBoardSettings.HasEditor(s.EntryRef))
+                {
+                    var initialJson = SynthesizeInitialStepSettingsNoLock(
+                        uid, s.EntryRef, old, synthesized, configurationId, template, defaults);
+                    if (initialJson is not null)
+                        s = s with { OfflineSettingsJson = initialJson };
+                }
+
+                var updated = s with
+                {
+                    ParameterSource = DescribeStepParameterSource(s.DriverType, s.EntryRef, template, s.OfflineSettingsJson)
+                };
+                synthesized.Add(updated);
+                return updated;
             }).ToArray();
-            var configurationId = preserveBoardSettings ? old?.OfflineConfigurationId : offlineConfigurationId;
             var nextStepId = ValidOfflineStart(steps, preserveBoardSettings ? old?.OfflineNextStepId : offlineNextStepId);
             changed = old is null || old.TemplateName != template || old.OfflineConfigurationId != configurationId ||
                 old.OfflineNextStepId != nextStepId || !steps.SequenceEqual(old.Steps);
@@ -254,6 +296,52 @@ public sealed partial class PlanService
         if (registered) AccountRegistered?.Invoke();
         if (changed) Saved?.Invoke(saved);
         return saved;
+    }
+
+    private string? SynthesizeInitialStepSettingsNoLock(
+        string uid,
+        string entryRef,
+        AgentAccountPlan? previousPlan,
+        IReadOnlyList<AgentPlanStep> pendingSteps,
+        string? configurationId,
+        string? templateName,
+        AllConfig? defaults)
+    {
+        var sameEntryJson = pendingSteps.FirstOrDefault(x => x.DriverType == Builtin && x.EntryRef == entryRef && x.OfflineSettingsJson is not null)?.OfflineSettingsJson
+            ?? previousPlan?.Steps.FirstOrDefault(x => x.DriverType == Builtin && x.EntryRef == entryRef && x.OfflineSettingsJson is not null)?.OfflineSettingsJson;
+        if (sameEntryJson is null && configurationId is not null)
+        {
+            sameEntryJson = ReadOptional<OfflineBoardConfiguration[]>(OfflineConfigurationsPath(uid))
+                ?.FirstOrDefault(c => c.Id == configurationId)
+                ?.Steps.FirstOrDefault(x => x.DriverType == Builtin && x.EntryRef == entryRef && x.OfflineSettingsJson is not null)
+                ?.OfflineSettingsJson;
+        }
+
+        if (sameEntryJson is not null)
+        {
+            var cloned = OfflineBoardSettings.Parse(sameEntryJson);
+            cloned.OneDragon.AutoBossCompletedRunCount = 0;
+            return cloned.Serialize();
+        }
+
+        OneDragonFlowConfig? legacyConfig = null;
+        if (templateName is not null)
+        {
+            legacyConfig = ReadTemplateForEditor(templateName);
+            if (legacyConfig is null) return null;
+            legacyConfig.TaskDefinitions = new();
+            legacyConfig.TaskEnabledList = new();
+            legacyConfig.TaskOrder = [];
+            legacyConfig.NextTaskId = string.Empty;
+            legacyConfig.AutoBossCompletedRunCount = 0;
+        }
+
+        return new OfflineBoardSettings
+        {
+            OneDragon = legacyConfig ?? new(),
+            AutoDomainConfig = defaults?.AutoDomainConfig ?? new(),
+            AutoArtifactSalvageConfig = defaults?.AutoArtifactSalvageConfig ?? new()
+        }.Serialize();
     }
 
     internal AgentImportResult Import(string uid, string? day, string template, long expected, AllConfig? defaults = null)

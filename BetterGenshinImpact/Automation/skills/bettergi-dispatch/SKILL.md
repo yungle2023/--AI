@@ -12,7 +12,7 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 1. 当用户询问“你连的是哪个 BetterGI”“现在能做什么”或准备操作软件时，**先调用 `get_instance`**。
 2. 根据返回的 `state` 如实回答，绝不猜测：
    - `"running"`：说明已连上正在运行的 BetterGI 模块化新版主实例（核对 `channel: "modular"`、`installRoot`、`version`、`processId`、`ready` 与 `busy`），随后可调用 `list_capabilities` 获取当前版本支持的独立任务、实时触发器与配置节清单。
-   - `"installed_not_running"`：说明本机已在 `installRoot` 安装模块化新版，但软件尚未启动。用户要求启动游戏时，可调用 `start_game` 使用玩家已开启的免 UAC 启动授权。查询状态时无需启动软件。
+   - `"installed_not_running"`：说明本机已在 `installRoot` 安装模块化新版，但软件尚未启动。若只需查询/修改设置或编排计划而不拉起原神，可调用 `start_app` 唤醒软件本体；若用户明确要求启动游戏，可调用 `start_game`。两者均依赖玩家在受保护安装目录开启免 UAC 启动授权；仅查询状态时无需启动软件。
    - `"not_installed"`：说明桥接所在目录的上级未找到完整的 `BetterGI.exe`，提示用户检查安装目录是否完整。
 3. 所有配置与任务规则均由 BetterGI 本体维护。按工具返回的实例状态判断连接情况，通过设置工具读取最新配置。
 
@@ -26,7 +26,7 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 
 ## 投递、查询和停止独立任务
 
-玩家请求启动原神时调用 `start_game`。BetterGI 完全退出时，该工具使用玩家在「连接 AI」开启的免 UAC 启动授权，等待当前安装的主实例就绪后再投递运行。收到 `startup_not_authorized` 时，提示玩家在正式安装版开启授权或手动启动 BetterGI。用返回的 `runId` 查询是否已打开游戏并启动截图器。
+玩家仅需唤醒软件查看设置或编排计划时，可调用 `start_app`（不拉起原神、不占用运行槽位，且即使 `allowExecute=false` 也可用）。玩家请求启动原神时调用 `start_game`：BetterGI 完全退出时会通过免 UAC 启动授权唤醒当前安装的主实例后再投递「启动原神与截图器」并立即返回 `runId`。若紧接着需要执行 `submit_plan` 或 `submit_run`，**必须先调用 `get_run(runId)` 等待 `start_game` 结束释放运行槽位**；后续提交会在本体内自动等待进入游戏主界面并连续两帧核验 UID。收到 `startup_not_authorized` 时，提示玩家在受保护安装目录的「连接 AI」页开启授权或手动启动 BetterGI。
 
 1. **查看可运行任务**：先通过 `list_capabilities` 查看 `runnableTasks`（或 `soloTasks` 中 `runnable: true` 的条目），并确认 `get_instance` 返回 `ready: true` 且 `busy: false`。
 2. **异步启动任务（`submit_run`）**：传入 `taskId`，建议同时传入最近读取到的 `configRevision` 作为 `expectedRevision`，以及唯一 `clientRequestId`（便于超时重试防重复启动）。成功后立即收到 `run.runId` 与 `state: "running"`。
@@ -35,7 +35,7 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 
 ## 编排和执行账号计划
 
-1. 用 `list_plan_templates` 查询已登记 UID、模板与本体入口目录。手工编排使用目录中的 `driverType` 和 `entryRef`。邮件和本地配置组支持无模板编排，领取尘歌壶奖励要求模板。
+1. 用 `list_plan_templates` 查询已登记 UID、模板与本体入口目录。手工编排使用目录中的 `driverType` 和 `entryRef`。无模板计划下新增的内置步骤会自动初始化看板默认任务设置；若包含 `auto_domain` 或 `auto_boss` 步骤，提交前应确认玩家已在看板或关联配置中选定具体秘境或首领名称。
 2. 用 `get_plan` 读取计划及 `planRevision`。用 `import_plan` 单向导入模板，或用 `save_plan` 保存整份有序列表。首次保存带 `expectedPlanRevision=0`，后续带读回的修订号，并保留已有步骤 ID。参数来源可读，步骤参数覆盖暂未接通。
 3. 用 `preflight_plan` 检查资产和权限。按玩家要求用 `submit_plan` 提交指定版本，然后用 `get_run` 和 `stop_run` 按运行号查询或停止。换会话后用 `list_runs(planId)` 找回记录。
 4. 检查每一步的状态和详情。当详情写着「领取结果未核验」时，报告流程完成，保留游戏内收益待核对。启动受游戏主界面连续两帧 UID 核验约束。预检可离线完成。

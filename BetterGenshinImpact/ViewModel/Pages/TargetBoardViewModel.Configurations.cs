@@ -54,7 +54,6 @@ public partial class TargetBoardViewModel
     }
 
     // 左侧选中只用于浏览；套到当前计划请走 ApplyConfiguration。
-    partial void OnSelectedConfigurationChanged(OfflineBoardConfiguration? previous, OfflineBoardConfiguration? value) { }
 
     private bool ConfirmDiscardConfigEdits() =>
         !_unsavedConfigEdits || ThemedMessageBox.Show("放弃未保存的计划编辑？", "目标看板",
@@ -110,7 +109,16 @@ public partial class TargetBoardViewModel
 
     private AgentPlanStep[] CaptureConfigurationSteps()
     {
-        var steps = Steps.Select(row => row.Value with { OfflineSettingsJson = row.Config?.Serialize() }).ToArray();
+        var steps = Steps.Select(row =>
+        {
+            var value = row.Value;
+            var json = row.Config?.Serialize() ?? value.OfflineSettingsJson;
+            return value with
+            {
+                OfflineSettingsJson = json,
+                ParameterSource = PlanService.DescribeStepParameterSource(value.DriverType, value.EntryRef, _plan?.TemplateName, json)
+            };
+        }).ToArray();
         if (steps.Any(step => string.IsNullOrWhiteSpace(step.DisplayName)))
             throw new PlanException("invalid_step", "任务名称不能为空。");
         return steps;

@@ -110,23 +110,17 @@ public partial class AgentConnectPageViewModel : ViewModel
 
     private async Task RefreshStartupAuthorizationAsync()
     {
-        if (!AgentStartupAuthorization.IsFormalInstall(Global.StartUpPath))
-        {
-            StartupAuthorizationStatus = "需从 Program Files 中的 BetterGI.Modular 正式安装版开启。";
-            return;
-        }
-
         try
         {
-            var (authorized, shortcutReady) = await Task.Run(AgentStartupAuthorization.GetStatus);
-            CanEnableStartupAuthorization = !shortcutReady;
-            CanRevokeStartupAuthorization = authorized;
-            StartupAuthorizationStatus = shortcutReady
-                ? "已授权。BetterGI 完全退出后，AI 可以唤醒本软件，也可使用安装目录内的专用快捷方式。"
-                : authorized ? "已注册授权，快捷方式缺失。可重新生成或撤销授权。" : "尚未授权。";
+            var inspection = await Task.Run(() => AgentStartupAuthorization.Inspect(Global.StartUpPath));
+            CanEnableStartupAuthorization = inspection.CanEnable;
+            CanRevokeStartupAuthorization = inspection.CanRevoke;
+            StartupAuthorizationStatus = inspection.StatusMessage;
         }
         catch (Exception ex)
         {
+            CanEnableStartupAuthorization = false;
+            CanRevokeStartupAuthorization = false;
             StartupAuthorizationStatus = $"读取启动授权失败：{ex.Message}";
         }
     }
@@ -135,19 +129,19 @@ public partial class AgentConnectPageViewModel : ViewModel
     private async Task EnableStartupAuthorizationAsync()
     {
         if (!CanEnableStartupAuthorization) return;
-        if (await ThemedMessageBox.QuestionAsync("允许当前 Windows 用户通过 AI 桥接或专用快捷方式以管理员权限启动 BetterGI.Modular？",
+        if (await ThemedMessageBox.QuestionAsync("允许当前 Windows 用户通过 AI 桥接或专用快捷方式以管理员权限启动当前安装的 BetterGI.Modular？（将收紧本安装目录及程序文件的写权限。）",
                 "开启免 UAC 启动", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxResult.No)
             != System.Windows.MessageBoxResult.Yes)
             return;
 
-        await ChangeStartupAuthorizationAsync(AgentStartupAuthorization.Enable);
+        await ChangeStartupAuthorizationAsync(() => AgentStartupAuthorization.Enable(Global.StartUpPath));
     }
 
     [RelayCommand]
     private async Task RevokeStartupAuthorizationAsync()
     {
         if (!CanRevokeStartupAuthorization) return;
-        await ChangeStartupAuthorizationAsync(AgentStartupAuthorization.Disable);
+        await ChangeStartupAuthorizationAsync(() => AgentStartupAuthorization.Disable(Global.StartUpPath));
     }
 
     private async Task ChangeStartupAuthorizationAsync(Action change)

@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script;
+using BetterGenshinImpact.Core.Script.Dependence;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoArtifactSalvage;
 using BetterGenshinImpact.GameTask.AutoBoss;
@@ -550,6 +551,14 @@ public sealed partial class AgentRunService
 
             lock (_sync)
             {
+                if (terminalState == AgentRunStates.Succeeded && handle.Plan is not null &&
+                    IsPlanRunCancelled(handle, handle.Cts.Token))
+                {
+                    terminalState = AgentRunStates.Cancelled;
+                    errorCode = "cancelled";
+                    message = "任务已取消。";
+                }
+
                 var previous = _runsById.GetValueOrDefault(handle.RunId, handle.InitialSnapshot);
                 var completed = previous with
                 {
@@ -564,6 +573,12 @@ public sealed partial class AgentRunService
                 // 保证观察到 busy=false 时记录必为终态，且观察到终态后立即提交下一任务不会误触 task_busy。
                 TryPersistRunBestEffort(handle.RunsDirectory, completed);
                 _runsById[handle.RunId] = completed;
+                if (completed.State == AgentRunStates.Succeeded && handle.Plan?.ClearStartOnSuccess is { } clearStart)
+                {
+                    try { clearStart(); }
+                    catch (Exception ex) { Serilog.Log.Warning(ex, "计划结束后清除起点标记失败 {RunId}", handle.RunId); }
+                }
+
                 if (ReferenceEquals(_activeRun, handle))
                 {
                     _activeRun = null;
@@ -632,6 +647,10 @@ public sealed partial class AgentRunService
         var gameRuntimeService = App.GetService<GameRuntimeService>()
                                  ?? throw new AgentTaskFailureException("runtime_unavailable", "游戏运行环境服务尚未初始化。");
 
+        var requiresWin32Foreground = gameRuntimeService.Kind == GameRuntimeKind.Win32Window;
+        var initialWindow = requiresWin32Foreground ? SystemControl.GetForegroundWindowHandle() : IntPtr.Zero;
+        var foregroundAtStart = requiresWin32Foreground ? SystemControl.GetActiveByProcess() : null;
+
         if (!gameRuntimeService.IsRunning)
         {
             // 先做无弹窗前置检查，避免 Win32RuntimeProvider 在无人值守/AI 调用时弹出模态 MessageBox 阻塞线程。
@@ -662,15 +681,22 @@ public sealed partial class AgentRunService
             {
                 throw new AgentTaskFailureException("capture_start_failed", "未能启动原神窗口截图器。");
             }
-
-            if (waitForMainUi)
-            {
-                await WaitForGameMainUiAsync(gameRuntimeService, cancellationToken).ConfigureAwait(false);
-            }
         }
         else if (!TaskContext.Instance().IsInitialized)
         {
             throw new AgentTaskFailureException("capture_not_initialized", "截图器尚未完成初始化。");
+        }
+
+        if (gameRuntimeService.Kind == GameRuntimeKind.Win32Window
+            && TaskContext.Instance().Runtime?.Window.RequiresForeground != false)
+        {
+            await AgentStartupForeground.EnsureGameForegroundAsync(initialWindow, foregroundAtStart, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (waitForMainUi)
+        {
+            await WaitForGameMainUiAsync(gameRuntimeService, cancellationToken).ConfigureAwait(false);
         }
 
         var pendingUpdate = ScriptRepoUpdater.Instance.CommandLineAutoUpdateTask;
@@ -681,32 +707,82 @@ public sealed partial class AgentRunService
         }
     }
 
-    private static async Task WaitForGameMainUiAsync(
+    private static Task WaitForGameMainUiAsync(
         GameRuntimeService gameRuntimeService,
         CancellationToken cancellationToken)
     {
-        await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+        var loseFocusCount = 0;
+        return EnsureMainUiCoreAsync(
+            waitForMainUi: true,
+            isCaptureReady: () => gameRuntimeService.IsRunning && TaskContext.Instance().IsInitialized,
+            isAtPlayableUi: () =>
+            {
+                using var content = TaskControl.CaptureToRectArea();
+                return Bv.IsInMainUi(content) || Bv.IsInAnyClosableUi(content) || Bv.IsInDomain(content);
+            },
+            tryRecoverFocusAndDoor: elapsed =>
+            {
+                if (gameRuntimeService.Kind != GameRuntimeKind.Win32Window || elapsed.TotalSeconds < 30)
+                {
+                    return;
+                }
+
+                if (!SystemControl.IsGenshinImpactActiveByProcess())
+                {
+                    loseFocusCount++;
+                    if (loseFocusCount > 50 && loseFocusCount < 100)
+                    {
+                        SystemControl.MinimizeAndActivateWindow(TaskContext.Instance().GameHandle);
+                    }
+
+                    SystemControl.ActivateWindow();
+                }
+
+                if (elapsed.TotalSeconds < 200)
+                {
+                    GlobalMethod.MoveMouseTo(300, 300);
+                }
+            },
+            timeout: TimeSpan.FromMinutes(4),
+            pollInterval: TimeSpan.FromMilliseconds(500),
+            cancellationToken: cancellationToken);
+    }
+
+    internal static async Task EnsureMainUiCoreAsync(
+        bool waitForMainUi,
+        Func<bool> isCaptureReady,
+        Func<bool> isAtPlayableUi,
+        Action<TimeSpan>? tryRecoverFocusAndDoor,
+        TimeSpan timeout,
+        TimeSpan pollInterval,
+        CancellationToken cancellationToken)
+    {
+        if (!waitForMainUi)
+        {
+            return;
+        }
+
         var sw = Stopwatch.StartNew();
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!gameRuntimeService.IsRunning || !TaskContext.Instance().IsInitialized)
+            if (!isCaptureReady())
             {
                 throw new AgentTaskFailureException("capture_stopped", "等待进入游戏主界面期间截图器已停止。");
             }
 
-            using var content = TaskControl.CaptureToRectArea();
-            if (Bv.IsInMainUi(content) || Bv.IsInAnyClosableUi(content) || Bv.IsInDomain(content))
+            if (isAtPlayableUi())
             {
                 return;
             }
 
-            if (sw.Elapsed > TimeSpan.FromMinutes(4))
+            if (sw.Elapsed > timeout)
             {
                 throw new AgentTaskFailureException("main_ui_timeout", "等待进入原神主界面超时。");
             }
 
-            await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+            tryRecoverFocusAndDoor?.Invoke(sw.Elapsed);
+            await Task.Delay(pollInterval, cancellationToken).ConfigureAwait(false);
         }
     }
 

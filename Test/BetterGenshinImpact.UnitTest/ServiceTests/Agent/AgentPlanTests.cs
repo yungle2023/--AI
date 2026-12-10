@@ -669,6 +669,134 @@ public sealed class AgentPlanTests : IDisposable
         Assert.Equal(new PlanScriptGroupResult(3, 2), result);
     }
 
+    [Fact]
+    public async Task McpSavePlanSynthesizesStepSettingsAndSanitizesWireJson()
+    {
+        using var semaphore = new SemaphoreSlim(1);
+        var runs = TestRuns(semaphore, (_, _) => Task.CompletedTask);
+        var session = Process.GetCurrentProcess().SessionId;
+        var handler = new AgentRequestHandler(new InstanceContext(BetterGiInstanceType.Primary, "plan-r4", session),
+            () => true, () => 1, getInstallRoot: () => _root, runService: runs, plans: _plans);
+
+        var req = JObject.FromObject(new
+        {
+            uid = Uid,
+            day = Today,
+            expectedPlanRevision = 0,
+            steps = new[]
+            {
+                new { stepId = "craft1", driverType = PlanService.Builtin, entryRef = "craft_resin", displayName = "合成树脂", enabled = true },
+                new { stepId = "daily1", driverType = PlanService.Builtin, entryRef = "claim_daily_rewards", displayName = "每日奖励", enabled = true }
+            },
+            installRoot = _root
+        }, InstanceIpcProtocol.Serializer);
+
+        var saved = await handler.HandleAsync(session, InstanceIpcEnvelope.Request(AgentOperations.SavePlan, req));
+        Assert.True(saved.Success, saved.ErrorMessage);
+        Assert.Null(saved.Data!["plan"]!["steps"]![0]!["offlineSettingsJson"]?.Value<string>());
+        Assert.Contains("计划保存的任务设置", (string?)saved.Data["plan"]!["steps"]![0]!["parameterSource"]);
+
+        var stored = _plans.Get(Uid, Today)!;
+        Assert.NotNull(stored.Steps[0].OfflineSettingsJson);
+        Assert.NotNull(stored.Steps[1].OfflineSettingsJson);
+        var preflight = _plans.Preflight(Uid, Today);
+        Assert.Equal(2, preflight.StepSettings.Count);
+        Assert.Null(preflight.Template);
+
+        var read = await handler.HandleAsync(session, InstanceIpcEnvelope.Request(AgentOperations.GetPlan,
+            new JObject { ["uid"] = Uid, ["day"] = Today, ["installRoot"] = _root }));
+        Assert.True(read.Success);
+        Assert.Null(read.Data!["plan"]!["steps"]![0]!["offlineSettingsJson"]?.Value<string>());
+    }
+
+    [Fact]
+    public async Task OfflineNextStepIdClearsOnSucceededRunAndPreservesOnFailure()
+    {
+        using var semaphore = new SemaphoreSlim(1);
+        var shouldFail = false;
+        var runs = TestRuns(semaphore, (step, _) =>
+        {
+            if (shouldFail && step.StepId == "second") throw new InvalidOperationException("boom");
+            return Task.CompletedTask;
+        });
+
+        _plans.Save(Uid, Today, 0, [Mail("first"), Mail("second")], "user", offlineNextStepId: "second");
+        string? stateWhenStartCleared = null;
+        _plans.Saved += plan =>
+        {
+            if (plan.UpdatedBy == "run" && plan.OfflineNextStepId is null)
+                stateWhenStartCleared = runs.ListRuns(plan.PlanId, 1).Single().State;
+        };
+        var runOk = _plans.Submit(runs, Uid, Today, 1, null, new(), 1);
+        Assert.True(runOk.Success);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (runs.HasActiveRun) await Task.Delay(20, timeout.Token);
+        }
+
+        var afterSuccess = _plans.Get(Uid, Today)!;
+        Assert.Null(afterSuccess.OfflineNextStepId);
+        Assert.Equal(2, afterSuccess.PlanRevision);
+        Assert.Equal("run", afterSuccess.UpdatedBy);
+        Assert.Equal("succeeded", stateWhenStartCleared);
+
+        shouldFail = true;
+        _plans.Save(Uid, Today, afterSuccess.PlanRevision, [Mail("first"), Mail("second")], "user", offlineNextStepId: "second");
+        var runFail = _plans.Submit(runs, Uid, Today, 3, null, new(), 1);
+        Assert.True(runFail.Success);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (runs.HasActiveRun) await Task.Delay(20, timeout.Token);
+        }
+
+        var afterFail = _plans.Get(Uid, Today)!;
+        Assert.Equal("second", afterFail.OfflineNextStepId);
+    }
+
+    [Fact]
+    public void BuildPlanLeyLineParamDoesNotMutateBaselineConfig()
+    {
+        ServerTimeHelper.Initialize(_clock);
+        var baseline = new BetterGenshinImpact.GameTask.AutoLeyLineOutcrop.AutoLeyLineOutcropConfig
+        {
+            Count = 2,
+            Country = "璃月",
+            LeyLineOutcropType = "藏金之花"
+        };
+        var first = new Core.Config.OneDragonFlowConfig { LeyLineRunCount = 5 };
+        var second = new Core.Config.OneDragonFlowConfig { LeyLineRunCount = 0 };
+
+        var firstConfig = AgentRunService.BuildPlanLeyLineConfig(first, baseline);
+        var secondConfig = AgentRunService.BuildPlanLeyLineConfig(second, baseline);
+
+        Assert.Equal(5, firstConfig.Count);
+        Assert.Equal(2, baseline.Count);
+        Assert.Equal(2, secondConfig.Count);
+    }
+
+    [Fact]
+    public void TargetBoardViewModelExposesStatusErrorFlagsAndDismissCommand()
+    {
+        var viewModel = new BetterGenshinImpact.ViewModel.Pages.TargetBoardViewModel(_plans, runs: null, config: null);
+        Assert.False(viewModel.HasStatus);
+        Assert.False(viewModel.HasAddAccountError);
+
+        viewModel.BeginAddAccountCommand.Execute(null);
+        viewModel.NewUid = "123";
+        viewModel.ConfirmAddAccountCommand.Execute(null);
+
+        Assert.True(viewModel.HasAddAccountError);
+        Assert.True(viewModel.HasStatus);
+        Assert.Contains("invalid_uid", viewModel.AddAccountError);
+
+        viewModel.DismissStatusCommand.Execute(null);
+        Assert.False(viewModel.HasStatus);
+        Assert.False(viewModel.HasExternalConflict);
+
+        viewModel.BeginAddAccountCommand.Execute(null);
+        Assert.False(viewModel.HasAddAccountError);
+    }
+
     private void SeedMinimalScriptGroup(string name)
     {
         Asset($"ScriptGroup/{name}.json",
