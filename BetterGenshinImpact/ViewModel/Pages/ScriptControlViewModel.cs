@@ -9,6 +9,7 @@ using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.GameTask.TaskProgress;
 using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Model;
+using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Controls.Webview;
 using BetterGenshinImpact.View.Pages.View;
@@ -75,12 +76,25 @@ public partial class ScriptControlViewModel : ViewModel
         ReadScriptGroup();
     }
 
-    public ScriptControlViewModel(ISnackbarService snackbarService, IScriptService scriptService)
+    private bool _readingScriptGroups;
+
+    public ScriptControlViewModel(ISnackbarService snackbarService, IScriptService scriptService, PlanService plans)
     {
         _snackbarService = snackbarService;
         _scriptService = scriptService;
         ScriptGroups.CollectionChanged += ScriptGroupsCollectionChanged;
+        plans.ScriptGroupCreated += group => Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            if (ScriptGroups.Any(item => string.Equals(item.Name, group.Name, StringComparison.OrdinalIgnoreCase))) return;
+            _readingScriptGroups = true;
+            try { ScriptGroups.Add(group); }
+            finally { _readingScriptGroups = false; }
+        });
     }
+
+    private bool ScriptGroupExists(string name) =>
+        ScriptGroups.Any(group => string.Equals(group.Name, name, StringComparison.OrdinalIgnoreCase)) ||
+        File.Exists(Path.Combine(ScriptGroupPath, $"{name}.json"));
 
     [RelayCommand]
     private void OnAddScriptGroup()
@@ -99,7 +113,7 @@ public partial class ScriptControlViewModel : ViewModel
         if (!string.IsNullOrEmpty(str))
         {
             // 检查是否已存在
-            if (ScriptGroups.Any(x => x.Name == str))
+            if (ScriptGroupExists(str))
             {
                 _snackbarService.Show(
                     "配置组已存在",
@@ -125,6 +139,14 @@ public partial class ScriptControlViewModel : ViewModel
         if (existing is not null)
         {
             SelectedScriptGroup = existing;
+            return;
+        }
+
+        if (ScriptGroupExists(groupName))
+        {
+            ReadScriptGroup();
+            SelectedScriptGroup = ScriptGroups.FirstOrDefault(group =>
+                string.Equals(group.Name, groupName, StringComparison.OrdinalIgnoreCase));
             return;
         }
 
@@ -659,7 +681,7 @@ public partial class ScriptControlViewModel : ViewModel
         if (!string.IsNullOrEmpty(str))
         {
             // 检查是否已存在
-            if (ScriptGroups.Any(x => x.Name == str))
+            if (ScriptGroupExists(str))
             {
                 _snackbarService.Show(
                     "配置组已存在",
@@ -705,7 +727,7 @@ public partial class ScriptControlViewModel : ViewModel
             }
 
             // 检查是否已存在
-            if (ScriptGroups.Any(x => x.Name == str))
+            if (!string.Equals(item.Name, str, StringComparison.OrdinalIgnoreCase) && ScriptGroupExists(str))
             {
                 _snackbarService.Show(
                     "配置组已存在",
@@ -717,7 +739,16 @@ public partial class ScriptControlViewModel : ViewModel
             }
             else
             {
-                File.Move(Path.Combine(ScriptGroupPath, $"{item.Name}.json"), Path.Combine(ScriptGroupPath, $"{str}.json"));
+                try
+                {
+                    File.Move(Path.Combine(ScriptGroupPath, $"{item.Name}.json"), Path.Combine(ScriptGroupPath, $"{str}.json"));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    _logger.LogWarning(ex, "重命名配置组失败");
+                    Toast.Warning($"无法重命名配置组「{item.Name}」。{ex.Message}");
+                    return;
+                }
                 item.Name = str;
                 if (item.NextFlag)
                 {
@@ -1828,6 +1859,8 @@ public partial class ScriptControlViewModel : ViewModel
             }
         }
 
+        if (_readingScriptGroups) return;
+
         // 补充排序字段
         var i = 1;
         foreach (var group in ScriptGroups)
@@ -1913,6 +1946,7 @@ public partial class ScriptControlViewModel : ViewModel
 
     private void ReadScriptGroup()
     {
+        _readingScriptGroups = true;
         try
         {
             if (!Directory.Exists(ScriptGroupPath))
@@ -1920,6 +1954,12 @@ public partial class ScriptControlViewModel : ViewModel
                 Directory.CreateDirectory(ScriptGroupPath);
             }
 
+            foreach (var group in ScriptGroups)
+            {
+                group.Projects.CollectionChanged -= ScriptProjectsCollectionChanged;
+                foreach (var project in group.Projects)
+                    project.PropertyChanged -= ScriptProjectsPChanged;
+            }
             ScriptGroups.Clear();
             var files = Directory.GetFiles(ScriptGroupPath, "*.json");
             List<ScriptGroup> groups = [];
@@ -1967,6 +2007,7 @@ public partial class ScriptControlViewModel : ViewModel
                 TimeSpan.FromSeconds(3)
             );
         }
+        finally { _readingScriptGroups = false; }
     }
 
     [RelayCommand]
@@ -1985,7 +2026,7 @@ public partial class ScriptControlViewModel : ViewModel
             group.AddProject(new ScriptGroupProject(new ScriptProject("AutoCrystalfly")));
         }
 
-        if (ScriptGroups.Any(x => x.Name == group.Name))
+        if (ScriptGroupExists(group.Name))
         {
             _snackbarService.Show(
                 "配置组已存在",

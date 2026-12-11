@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,12 +13,28 @@ namespace BetterGI.McpBridge;
 public sealed partial class BridgeMcpTools
 {
     [McpServerTool(Name = "list_plan_templates", ReadOnly = true)]
-    [Description("列出目标看板已登记 UID、一条龙模板、内置计划入口和脚本配置组。")]
+    [Description("列出目标看板已登记 UID、一条龙模板、内置计划入口和脚本配置组。支持结构化参数的入口包含 parameterSchema。")]
     public Task<string> ListPlanTemplatesAsync(CancellationToken ct) =>
         SendPlanAsync(AgentOperations.ListPlanTemplates, new { }, ct);
 
+    [McpServerTool(Name = "list_local_assets", ReadOnly = true)]
+    [Description("分页查询本机 BetterGI 已安装的路线（route）、JS 脚本（js）或战斗策略（strategy），返回可用于组装配置组的 assetRef。")]
+    public Task<string> ListLocalAssetsAsync(string kind, string? query = null, int offset = 0, int limit = 50,
+        CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.ListLocalAssets, new { kind, query, offset, limit }, ct);
+
+    [McpServerTool(Name = "create_script_group")]
+    [Description("用本机路线和 JS 脚本按顺序创建新的原生配置组并做静态预检。返回可由 save_plan 引用的入口。")]
+    public Task<string> CreateScriptGroupAsync(string name,
+        [Description("有序数组，每项包含 kind（route 或 js）、assetRef 及可选 repeatCount（默认 1）。")]
+        JsonElement projects,
+        [Description("可选。目录发现返回的本机战斗策略引用，应用到该配置组的地图追踪战斗设置。")]
+        string? strategyRef = null, CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.CreateScriptGroup,
+            new { name, projects = ReadJsonToken(projects), strategyRef }, ct);
+
     [McpServerTool(Name = "get_plan", ReadOnly = true)]
-    [Description("读取 UID 和日期对应的计划及 planRevision。省略 UID 时列出全部已登记账号。")]
+    [Description("读取 UID 和日期对应的计划、planRevision 及支持的步骤参数。省略 UID 时列出全部已登记账号。")]
     public Task<string> GetPlanAsync(string? uid = null, string? day = null, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.GetPlan, new { uid, day }, ct);
 
@@ -30,7 +47,7 @@ public sealed partial class BridgeMcpTools
     [McpServerTool(Name = "save_plan")]
     [Description("保存账号计划的完整有序步骤，或传 registerAccount=true 并省略 steps 以登记 UID 或更新登录列表显示文字。")]
     public Task<string> SavePlanAsync(string uid,
-        [Description("每项包含 driverType、entryRef、displayName、enabled 和已有步骤的 stepId。4A 不支持 parameters。")]
+        [Description("每项包含 driverType、entryRef、displayName、enabled 和已有步骤的 stepId。支持的内置入口可附加 parameters 对象，只填要更新的字段，可用 list_plan_templates 查字段。")]
         JsonElement? steps = null, long? expectedPlanRevision = null, string? day = null,
         bool registerAccount = false, string? accountNote = null,
         [Description("省略则保留原模板；传空字符串清除；非空则绑定一条龙模板名。")]
@@ -48,8 +65,9 @@ public sealed partial class BridgeMcpTools
             ["expectedPlanRevision"] = expectedPlanRevision,
             ["registerAccount"] = registerAccount,
             ["accountNote"] = accountNote,
-            ["steps"] = steps.HasValue ? JToken.Parse(steps.Value.GetRawText()) : null
+            ["steps"] = null
         };
+        if (steps.HasValue) payload["steps"] = ReadJsonToken(steps.Value);
         if (templateName is not null) payload["templateName"] = templateName;
         if (savedAccountText is not null) payload["savedAccountText"] = savedAccountText;
         if (ocrAliases is not null) payload["ocrAliases"] = JArray.FromObject(ocrAliases);
@@ -67,7 +85,7 @@ public sealed partial class BridgeMcpTools
         SendPlanAsync(AgentOperations.SwitchAccount, new { uid, clientRequestId }, ct);
 
     [McpServerTool(Name = "preflight_plan", ReadOnly = true)]
-    [Description("离线核对已保存计划的启用步骤、引用资产及外部 AI 权限。")]
+    [Description("核对已保存计划在当前游戏日的有效任务、策略与脚本资产，返回问题所在步骤和字段。游戏窗口可用时报告尺寸与 DPI。")]
     public Task<string> PreflightPlanAsync(string uid, string? day = null, bool switchAccount = false, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.PreflightPlan, new { uid, day, switchAccount }, ct);
 
@@ -87,13 +105,20 @@ public sealed partial class BridgeMcpTools
         [Description("发生可恢复失败后继续后续账号，默认停止。")]
         bool continueOnError = false, string? clientRequestId = null, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.SubmitPlanBatch,
-            new JObject { ["plans"] = JToken.Parse(plans.GetRawText()), ["continueOnError"] = continueOnError,
+            new JObject { ["plans"] = ReadJsonToken(plans), ["continueOnError"] = continueOnError,
                 ["clientRequestId"] = clientRequestId }, ct);
 
     [McpServerTool(Name = "list_runs", ReadOnly = true)]
     [Description("按完整 planId（UID/日期）查询计划运行历史。limit 默认为 10，范围为 1 至 50。")]
     public Task<string> ListRunsAsync(string planId, int? limit = null, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.ListRuns, new { planId, limit }, ct);
+
+    private static JToken ReadJsonToken(JsonElement value)
+    {
+        using var text = new StringReader(value.GetRawText());
+        using var reader = new JsonTextReader(text) { DateParseHandling = DateParseHandling.None };
+        return JToken.Load(reader);
+    }
 
     private async Task<string> SendPlanAsync(string operation, object arguments, CancellationToken ct)
     {

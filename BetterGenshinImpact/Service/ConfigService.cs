@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Windows;
 using OpenCvSharp;
@@ -662,7 +663,8 @@ public class ConfigService : IConfigService
     {
         var file = Global.Absolute(ConfigRelativePath);
         var directory = Path.GetDirectoryName(file)!;
-        Directory.CreateDirectory(directory);
+        if (!Directory.Exists(directory))
+            AgentStartupAuthorization.PreserveProtectedParentOwnership(Directory.CreateDirectory(directory));
 
         // 带上进程号和 GUID，避免主实例与桌面分身等多个实例互相踩到同一个临时文件
         var tempFile = Path.Combine(directory, $"{ConfigFileName}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp");
@@ -675,6 +677,7 @@ public class ConfigService : IConfigService
                 stream.Flush(flushToDisk: true);
             }
 
+            AgentStartupAuthorization.PreserveProtectedParentOwnership(new FileInfo(tempFile));
             ReplaceWithRetry(tempFile, file);
         }
         finally

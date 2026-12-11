@@ -147,7 +147,6 @@ public class CombatScriptParser
             }
             else if (validate)
             {
-                Logger.LogError("战斗脚本格式错误，必须以空格分隔角色和指令");
                 throw new Exception("战斗脚本格式错误，必须以空格分隔角色和指令");
             }
         }
@@ -242,8 +241,7 @@ public class CombatScriptParser
                     command += "," + commandArray[j];
                     if (command.Count("(".Contains) > 1)
                     {
-                        Logger.LogError("战斗脚本格式错误，指令 {Cmd} 括号无法配对", command);
-                        throw new Exception("战斗脚本格式错误，指令括号无法配对");
+                        throw new Exception($"战斗脚本格式错误，指令「{command}」括号无法配对");
                     }
 
                     if (command.Contains(')'))
@@ -257,8 +255,7 @@ public class CombatScriptParser
 
                 if (!(command.Contains('(') && command.Contains(')')))
                 {
-                    Logger.LogError("战斗脚本格式错误，指令 {Cmd} 括号不完整", command);
-                    throw new Exception("战斗脚本格式错误，指令括号不完整");
+                    throw new Exception($"战斗脚本格式错误，指令「{command}」括号不完整");
                 }
             }
 

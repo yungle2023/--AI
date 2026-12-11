@@ -16,8 +16,10 @@ namespace BetterGenshinImpact.Core.Config;
 [Serializable]
 public partial class PathingConditionConfig : ObservableObject
 {
+    internal const string DefaultMapMatchingMethod = "TemplateMatch";
+
     [ObservableProperty]
-    private string _mapMatchingMethod = "TemplateMatch";
+    private string _mapMatchingMethod = DefaultMapMatchingMethod;
     
     // 地图追踪条件配置
     [ObservableProperty]

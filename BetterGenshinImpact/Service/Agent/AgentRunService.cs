@@ -1185,18 +1185,8 @@ public sealed partial class AgentRunService
 
     private static void NormalizeLeyLineOutcropType(AutoLeyLineOutcropConfig config)
     {
-        if (config.LeyLineOutcropType == "蓝花（经验书）")
-        {
-            config.LeyLineOutcropType = "启示之花";
-        }
-        else if (config.LeyLineOutcropType == "黄花（摩拉）")
-        {
-            config.LeyLineOutcropType = "藏金之花";
-        }
-        else if (config.LeyLineOutcropType is not ("启示之花" or "藏金之花"))
-        {
-            config.LeyLineOutcropType = "启示之花";
-        }
+        var type = AutoLeyLineOutcropConfig.ResolveType(config.LeyLineOutcropType);
+        config.LeyLineOutcropType = type is "启示之花" or "藏金之花" ? type : "启示之花";
     }
 
     private static string ResolveFightStrategyOrThrow(string? strategyName)

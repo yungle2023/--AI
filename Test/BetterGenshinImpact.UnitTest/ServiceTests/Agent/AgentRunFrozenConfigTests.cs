@@ -99,7 +99,81 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             Assert.Equal(1, current.PlanRevision);
             Assert.Equal("邮箱", current.Steps[0].DisplayName);
 
+            string Asset(string relative, string contents)
+            {
+                var path = Path.Combine(_tempRoot, "User", relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, contents);
+                return path;
+            }
+
+            Asset("AutoPathing/矿区/甲.json", """{"positions":[{"x":1,"y":2}]}""");
+            Asset("AutoPathing/矿区/乙.json", """{"positions":[]}""");
+            Asset("JsScript/inspect/manifest.json", """{"name":"本机检查脚本","version":"1.0.0","main":"main.js"}""");
+            Asset("JsScript/inspect/main.js", "void 0;");
+            Asset("AutoFight/收藏/策略.txt", "娜维娅 e");
+            var strategyFile = Asset("AutoFight/收藏/策略.json", """{"info":{"name":"local"},"actions":[{"name":"first"}]}""");
+            var firstPage = await Call("list_local_assets", new { kind = "route", query = "矿区", limit = 1 });
+            Assert.Equal("矿区/乙.json", (string?)Assert.Single((JArray)firstPage["items"]!)["assetRef"]);
+            Assert.Equal(1, (int?)firstPage["nextOffset"]);
+            var secondPage = await Call("list_local_assets", new { kind = "route", query = "矿区", offset = 1, limit = 1 });
+            Assert.Equal("矿区/甲.json", (string?)Assert.Single((JArray)secondPage["items"]!)["assetRef"]);
+            Assert.Null(secondPage["nextOffset"]);
+            var strategy = await Call("list_local_assets", new { kind = "strategy" });
+            var strategyItem = Assert.Single((JArray)strategy["items"]!);
+            Assert.Equal("收藏/策略", (string?)strategyItem["assetRef"]);
+            Assert.Equal("json", (string?)strategyItem["format"]);
+            var scripts = await Call("list_local_assets", new { kind = "js", query = "本机检查" });
+            Assert.Equal("inspect", (string?)Assert.Single((JArray)scripts["items"]!)["assetRef"]);
+
+            var projects = new[]
+            {
+                new { kind = "route", assetRef = "矿区/甲.json", repeatCount = 2 },
+                new { kind = "js", assetRef = "inspect", repeatCount = 1 }
+            };
+            var create = new { name = "组装测试", projects, strategyRef = "收藏/策略" };
+            _config.AgentAccessConfig.AllowExecute = false;
+            var group = await Call("create_script_group", create);
+            _config.AgentAccessConfig.AllowExecute = true;
+            Assert.True((bool)group["success"]!, group.ToString());
+            Assert.Equal("script_group", (string?)group["entry"]!["driverType"]);
+            Assert.Equal("组装测试", (string?)group["entry"]!["entryRef"]);
+            var groupFile = Path.Combine(_tempRoot, "User", "ScriptGroup", "组装测试.json");
+            var original = File.ReadAllText(groupFile);
+            var native = BetterGenshinImpact.Core.Script.Group.ScriptGroup.FromJson(original);
+            Assert.Equal(["Pathing", "Javascript"], native.Projects.Select(p => p.Type));
+            Assert.Equal([2, 1], native.Projects.Select(p => p.RunNum));
+            Assert.Equal(Path.Combine("收藏", "策略"), native.Config.PathingConfig.AutoFightConfig.StrategyName);
+            Assert.Equal("script_group_exists", (string?)(await Call("create_script_group", create))["errorCode"]);
+            Assert.Equal(original, File.ReadAllText(groupFile));
+            Assert.Equal(1, plans.Get(uid, day)!.PlanRevision);
+
+            var broken = await Call("create_script_group", new { name = "坏路线", projects = new[] { projects[0] with { assetRef = "矿区/乙.json" } } });
+            Assert.Equal("plan_preflight_failed", (string?)broken["errorCode"]);
+            Assert.Equal("empty_pathing_route", (string?)broken["issues"]![0]!["code"]);
+            Assert.False(File.Exists(Path.Combine(_tempRoot, "User", "ScriptGroup", "坏路线.json")));
+            var traversal = await Call("create_script_group", new { name = "越界", projects = new[] { projects[0] with { assetRef = "../outside.json" } } });
+            Assert.Equal("invalid_asset_ref", (string?)traversal["errorCode"]);
+            Assert.Equal("invalid_group_project", (string?)(await Call("create_script_group", new
+                { name = "命令", projects = new[] { projects[0] with { kind = "Shell" } } }))["errorCode"]);
+
+            var catalog = await Call("list_plan_templates", new { });
+            var groupEntry = Assert.Single(catalog["entries"]!, entry => (string?)entry["entryRef"] == "组装测试");
+            const string otherUid = "100000001";
+            var groupPlan = await Call("save_plan", new { uid = otherUid, day, expectedPlanRevision = 0,
+                steps = new[] { new { driverType = (string)groupEntry["driverType"]!, entryRef = (string)groupEntry["entryRef"]!,
+                    displayName = (string)groupEntry["displayName"]!, enabled = true } } });
+            Assert.True((bool)groupPlan["success"]!);
+            var groupCheck = await Call("preflight_plan", new { uid = otherUid, day });
+            Assert.True((bool)groupCheck["canSubmit"]!, groupCheck.ToString());
+            File.WriteAllText(strategyFile, "{}");
+            var staleStrategy = await Call("preflight_plan", new { uid = otherUid, day });
+            Assert.Equal("plan_preflight_failed", (string?)staleStrategy["errorCode"]);
+            Assert.Equal("invalid_fight_strategy", (string?)staleStrategy["issues"]![0]!["code"]);
+
             _config.AgentAccessConfig.AllowWrite = false;
+            Assert.Equal("agent_write_denied", (string?)(await Call("create_script_group", create))["errorCode"]);
+            Assert.True((bool)(await Call("list_local_assets", new { kind = "route" }))["success"]!);
             Assert.Equal("agent_write_denied", (string?)(await Call("save_plan", new { uid, registerAccount = true }))["errorCode"]);
             Assert.Equal("agent_write_denied", (string?)(await Call("import_plan", new { uid, templateName = "x", expectedPlanRevision = 1 }))["errorCode"]);
             Assert.Equal("agent_write_denied", (string?)(await Call("set_setting",
@@ -108,6 +182,10 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             var preflight = await Call("preflight_plan", new { uid, day });
             Assert.False((bool)preflight["allowWrite"]!);
             Assert.True((bool)preflight["allowExecute"]!);
+            Assert.True((bool)preflight["canSubmit"]!);
+            Assert.Equal(plans.Day(null), (string?)preflight["gameDay"]);
+            Assert.NotNull(preflight["window"]!["state"]);
+            Assert.DoesNotContain(preflight["issues"]!, issue => (string?)issue["severity"] == "error");
             var submitted = await Call("submit_plan", new { uid, day, expectedPlanRevision = 1 });
             Assert.True((bool)submitted["success"]!);
             var runId = (string)submitted["run"]!["runId"]!;
@@ -143,6 +221,143 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
     private sealed class AcceptUid : IGameUidVerifier
     {
         public Task VerifyAsync(string uid, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task PlanBridgeParametersMatchBoardAndFrozenInputs()
+    {
+        const string uid = "123456789";
+        const string day = "2026-12-11";
+        var plans = new PlanService(new ServerTimeProvider(TimeProvider.System), Path.Combine(_tempRoot, "User"));
+        using var semaphore = new SemaphoreSlim(1);
+        var runs = new AgentRunService(getInstallRoot: () => _tempRoot, taskSemaphore: semaphore, executor: (_, _) => Task.CompletedTask);
+        var pipe = $"BetterGI.Modular.v2.parameters-{Guid.NewGuid():N}.root";
+        var session = Process.GetCurrentProcess().SessionId;
+        var handler = new AgentRequestHandler(new InstanceContext(BetterGiInstanceType.Primary, pipe, session),
+            () => true, _configService.ReadCurrentRevision, getInstallRoot: () => _tempRoot,
+            configService: _configService, runService: runs, plans: plans);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var server = AgentIpcAndBridgeTests.RunModularPipeLoopAsync(pipe, handler, session, cts.Token);
+        using var bridge = AgentRunServiceTests.StartBridgeProcess(AgentIpcAndBridgeTests.RequirePublishedBridge(), _tempRoot, pipe);
+        var rpcId = 1;
+        Task<JObject> Call(string name, object args) => AgentRunServiceTests.CallMcpToolAsync(bridge, ++rpcId, name, args, cts.Token);
+
+        var patches = new Dictionary<string, JObject>
+        {
+            ["craft_resin"] = JObject.Parse("""{"craftingBenchCountry":"璃月","minResinToKeep":35}"""),
+            ["auto_domain"] = JObject.Parse("""{"domainName":"测试秘境","mondayDomainName":"周一秘境","weeklyDomainEnabled":true,"originalResinUseCount":60,"maxArtifactStar":"3"}"""),
+            ["auto_boss"] = JObject.Parse("""{"autoBossName":"测试首领","autoBossSpecifyRunCount":true,"autoBossRunCount":4,"autoBossUseTransientResin":true,"autoBossStrategyName":"收藏/策略"}"""),
+            ["auto_ley_line_outcrop"] = JObject.Parse("""{"leyLineRunCount":5,"leyLineRunMonday":true,"leyLineMondayType":"藏金之花"}"""),
+            ["claim_daily_rewards"] = JObject.Parse("""{"adventurersGuildCountry":"挪德卡莱","dailyRewardPartyName":"好感队"}"""),
+            ["claim_serenitea_pot_rewards"] = JObject.Parse("""{"sereniteaPotTpType":"尘歌壶道具","secretTreasureObjects":["星期一","摩拉"]}""")
+        };
+        var initial = new OfflineBoardSettings();
+        initial.OneDragon.AutoBossCompletedRunCount = 2;
+        initial.AutoDomainConfig.CondensedResinUseCount = 3;
+        var steps = patches.Keys.Select(entry => new AgentPlanStep(entry, PlanService.Builtin, entry, entry, true,
+            OfflineSettingsJson: initial.Serialize())).ToArray();
+        plans.Save(uid, day, 0, steps, "user");
+
+        try
+        {
+            await AgentRunServiceTests.InitializeMcpAsync(bridge, cts.Token);
+            var catalog = await Call("list_plan_templates", new { });
+            var entries = catalog["entries"]!.ToDictionary(entry => (string)entry["entryRef"]!);
+            Assert.Equal(patches.Count, entries.Values.Count(entry => entry["parameterSchema"] is not null));
+            Assert.Null(entries["claim_mail"]["parameterSchema"]);
+            foreach (var (entry, patch) in patches)
+                Assert.All(patch.Properties(), value => Assert.NotNull(entries[entry]["parameterSchema"]![value.Name]));
+
+            var read = await Call("get_plan", new { uid, day });
+            var requested = (JArray)read["plan"]!["steps"]!.DeepClone();
+            foreach (var step in requested)
+                step["parameters"] = patches[(string)step["stepId"]!].DeepClone();
+            Assert.True((bool)(await Call("save_plan", new { uid, day, expectedPlanRevision = 1, steps = requested }))["success"]!);
+
+            var saved = await Call("get_plan", new { uid, day });
+            Assert.Equal(2, (long)saved["planRevision"]!);
+            var returned = (JArray)saved["plan"]!["steps"]!;
+            var frozen = plans.Preflight(uid, day);
+            Assert.Equal(2, frozen.Plan.PlanRevision);
+            foreach (var step in returned)
+            {
+                var id = (string)step["stepId"]!;
+                var parameters = (JObject)step["parameters"]!;
+                Assert.Null(step["offlineSettingsJson"]);
+                Assert.Equal(PlanStepParameters.Read(id, frozen.StepSettings[id]), parameters);
+                Assert.All(patches[id].Properties(), value =>
+                {
+                    var expected = value.Name == "autoBossStrategyName" ? new JValue(@"收藏\策略") : value.Value;
+                    Assert.Equal(expected, parameters[value.Name]);
+                });
+            }
+            var board = new BetterGenshinImpact.ViewModel.Pages.TargetBoardViewModel(plans, runs: null, config: null);
+            board.OpenOfflinePreview();
+            board.SelectedDate = DateTime.ParseExact(day, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal(35, board.Steps.Single(row => row.Value.StepId == "craft_resin").SelectedConfig!.MinResinToKeep);
+            Assert.Equal(2, frozen.StepSettings["auto_boss"].OneDragon.AutoBossCompletedRunCount);
+            Assert.Equal(3, frozen.StepSettings["auto_domain"].AutoDomainConfig.CondensedResinUseCount);
+            Assert.Null(returned[2]!["parameters"]!["autoBossCompletedRunCount"]);
+
+            var unchanged = await Call("save_plan", new { uid, day, expectedPlanRevision = 2, steps = returned });
+            Assert.Equal(2, (long)unchanged["planRevision"]!);
+            var stale = await Call("save_plan", new { uid, day, expectedPlanRevision = 1, steps = returned });
+            Assert.Equal("plan_revision_conflict", (string?)stale["errorCode"]);
+            var current = stale["currentPlan"]!["steps"]!;
+            Assert.Equal(returned, current);
+
+            var invalid = (JArray)returned.DeepClone();
+            invalid[0]!["parameters"]!["minResinToKeep"] = 99;
+            invalid[2]!["parameters"]!["autoBossCompletedRunCount"] = 0;
+            Assert.Equal("unknown_step_parameter",
+                (string?)(await Call("save_plan", new { uid, day, expectedPlanRevision = 2, steps = invalid }))["errorCode"]);
+            ((JObject)invalid[2]!["parameters"]!).Remove("autoBossCompletedRunCount");
+            invalid[2]!["parameters"]!["autoBossSpecifyRunCount"] = false;
+            Assert.Equal("invalid_step_parameter",
+                (string?)(await Call("save_plan", new { uid, day, expectedPlanRevision = 2, steps = invalid }))["errorCode"]);
+            invalid[2]!["parameters"] = new JArray();
+            Assert.Equal("invalid_step_parameters",
+                (string?)(await Call("save_plan", new { uid, day, expectedPlanRevision = 2, steps = invalid }))["errorCode"]);
+            Assert.Equal(2, plans.Get(uid, day)!.PlanRevision);
+            Assert.Equal(35, plans.Preflight(uid, day).StepSettings["craft_resin"].OneDragon.MinResinToKeep);
+
+            const string newDay = "2026-12-12";
+            var craft = new { driverType = PlanService.Builtin, entryRef = "craft_resin", displayName = "合成树脂", enabled = true };
+            var newSteps = new JArray(JObject.FromObject(craft), JObject.FromObject(craft));
+            newSteps[0]!["parameters"] = new JObject { ["minResinToKeep"] = 75 };
+            var newPlan = await Call("save_plan", new { uid, day = newDay, expectedPlanRevision = 0, steps = newSteps });
+            Assert.True((bool)newPlan["success"]!);
+            var craftSteps = newPlan["plan"]!["steps"]!;
+            Assert.Equal(75, (int)craftSteps[0]!["parameters"]!["minResinToKeep"]!);
+            Assert.Equal(0, (int)craftSteps[1]!["parameters"]!["minResinToKeep"]!);
+
+            const string partyName = "2026-12-11T14:45:00+08:00";
+            ((JObject)returned[4]!)["parameters"] = new JObject { ["dailyRewardPartyName"] = partyName };
+            var dateLikeName = await Call("save_plan", new { uid, day, expectedPlanRevision = 2, steps = returned });
+            Assert.True((bool)dateLikeName["success"]!);
+            Assert.Equal(partyName, plans.Preflight(uid, day).StepSettings["claim_daily_rewards"].OneDragon.DailyRewardPartyName);
+
+            var badSteps = new JArray(returned[4]!.DeepClone());
+            badSteps[0]!["parameters"] = new JObject { ["dailyRewardPartyName"] = "[" };
+            Assert.True((bool)(await Call("save_plan", new { uid, day, expectedPlanRevision = 3, steps = badSteps }))["success"]!);
+            var preflight = await Call("preflight_plan", new { uid, day });
+            Assert.Equal("plan_preflight_failed", (string?)preflight["errorCode"]);
+            Assert.False((bool)preflight["canSubmit"]!);
+            var issue = Assert.Single(preflight["issues"]!, item => (string?)item["severity"] == "error");
+            Assert.Equal("claim_daily_rewards", (string?)issue["stepId"]);
+            Assert.Equal("dailyRewardPartyName", (string?)issue["parameter"]);
+            var blocked = await Call("submit_plan", new { uid, day, expectedPlanRevision = 4 });
+            Assert.Equal("plan_preflight_failed", (string?)blocked["errorCode"]);
+            Assert.Equal("invalid_party_pattern", (string?)blocked["issues"]![0]!["code"]);
+            Assert.Empty(runs.ListRuns($"{uid}/{day}", 1));
+        }
+        finally
+        {
+            if (!bridge.HasExited) bridge.Kill();
+            cts.Cancel();
+            try { await server; }
+            catch (OperationCanceledException) { }
+        }
     }
 
     [Fact]

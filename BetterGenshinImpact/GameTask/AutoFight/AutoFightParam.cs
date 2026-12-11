@@ -109,11 +109,14 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
     /// </summary>
     /// <param name="strategyName">策略名称（不含扩展名）</param>
     /// <returns>(完整路径, 类型标识: "json" / "txt")</returns>
-    public static (string path, string type) ResolveStrategyPath(string strategyName)
+    public static (string path, string type) ResolveStrategyPath(string strategyName) =>
+        ResolveStrategyPath(strategyName, null);
+
+    internal static (string path, string type) ResolveStrategyPath(string strategyName, string? directory)
     {
         if ("根据队伍自动选择".Equals(strategyName))
         {
-            var dir = Global.Absolute(@"User\AutoFight\");
+            var dir = directory ?? Global.Absolute(@"User\AutoFight\");
             return (dir, "txt");
         }
 
@@ -122,7 +125,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
             return (strategyName, "combo");
         }
 
-        var baseDir = Global.Absolute(@"User\AutoFight\");
+        var baseDir = directory ?? Global.Absolute(@"User\AutoFight\");
 
         // 优先检测 .json
         var jsonPath = System.IO.Path.Combine(baseDir, strategyName + ".json");

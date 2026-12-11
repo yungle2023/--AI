@@ -58,7 +58,7 @@ public sealed partial class BridgeMcpTools
         => SendSettingAsync(AgentOperations.SetSetting, new
         {
             key,
-            value = JToken.Parse(value.GetRawText()),
+            value = ReadJsonToken(value),
             expectedRevision,
             installRoot = _pipeClient.InstallRoot
         }, cancellationToken);

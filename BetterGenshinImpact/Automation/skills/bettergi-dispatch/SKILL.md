@@ -40,6 +40,12 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 按玩家要求在执行单账号计划前切号时，给 `preflight_plan` 和 `submit_plan` 传入 `switchAccount=true`。运行多号时，先读取各计划版本，再调用 `submit_plan_batch`，为每个账号提供 `uid`、`expectedPlanRevision` 和所选 `day`。通过 `get_run` 核对批次及 `accounts` 中每个账号的结果。
 
 1. 用 `list_plan_templates` 查询已登记 UID、模板与本体入口目录。手工编排使用目录中的 `driverType` 和 `entryRef`。无模板计划下新增的内置步骤会自动初始化看板默认任务设置；若包含 `auto_domain` 或 `auto_boss` 步骤，提交前应确认玩家已在看板或关联配置中选定具体秘境或首领名称。
-2. 用 `get_plan` 读取计划及 `planRevision`。用 `import_plan` 单向导入模板，或用 `save_plan` 保存整份有序列表。首次保存带 `expectedPlanRevision=0`，后续带读回的修订号，并保留已有步骤 ID。参数来源可读，步骤参数覆盖暂未接通。
-3. 用 `preflight_plan` 检查资产和权限。按玩家要求用 `submit_plan` 提交指定版本，然后用 `get_run` 和 `stop_run` 按运行号查询或停止。换会话后用 `list_runs(planId)` 找回记录。
+2. 用 `get_plan` 读取计划、`planRevision` 和步骤参数。用 `import_plan` 单向导入模板，或用 `save_plan` 保存整份有序列表。首次保存带 `expectedPlanRevision=0`，后续带读回的修订号，并保留已有步骤 ID。入口具有 `parameterSchema` 时，可在对应步骤的 `parameters` 中只填要修改的字段。收到 `plan_revision_conflict` 后重新读取并核对，再修改。
+3. 用 `preflight_plan` 检查当前 `gameDay` 生效的安排、资产和权限。失败时按 `issues` 的步骤、字段或资产指出需要修正的位置。窗口不可用时仍可完成离线检查。按玩家要求用 `submit_plan` 提交指定版本，然后用 `get_run` 和 `stop_run` 按运行号查询或停止。换会话后用 `list_runs(planId)` 找回记录。
 4. 检查每一步的状态和详情。当详情写着「领取结果未核验」时，报告流程完成，保留游戏内收益待核对。启动受游戏主界面连续两帧 UID 核验约束。预检可离线完成。
+
+## 用本机资产创建配置组
+
+1. 用 `list_local_assets` 按 `kind`（`route`、`js` 或 `strategy`）和可选的 `query` 搜索，用 `nextOffset` 读取下一页。组装时使用原样返回的 `assetRef`。
+2. 玩家要求创建时，用 `create_script_group` 提交新名称和有序 `projects`，每项传 `kind`、`assetRef` 及可选的 `repeatCount`。如需给地图追踪指定战斗策略，同时传入 `strategyRef`。收到预检错误时报告有问题的资产。同名或请求超时时先查 `list_plan_templates` 核对保存状态。
+3. 玩家要求加入账号计划时，把创建结果的 `entry.driverType`、`entry.entryRef` 和 `entry.displayName` 作为步骤传给 `save_plan`，沿用该账号当前 `planRevision`，然后预检。

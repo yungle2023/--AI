@@ -451,12 +451,7 @@ public partial class TargetBoardViewModel : ViewModel
     private OfflineBoardSettings CreateStepSettings(OneDragonFlowConfig? legacyTemplate)
     {
         var current = _config is null ? null : ConfigService.Config;
-        var defaults = new OfflineBoardSettings
-        {
-            OneDragon = legacyTemplate ?? new(),
-            AutoDomainConfig = current?.AutoDomainConfig ?? new(),
-            AutoArtifactSalvageConfig = current?.AutoArtifactSalvageConfig ?? new()
-        };
+        var defaults = OfflineBoardSettings.FromDefaults(legacyTemplate, current);
         return OfflineBoardSettings.Parse(defaults.Serialize());
     }
 
@@ -492,9 +487,21 @@ public partial class TargetBoardViewModel : ViewModel
     [RelayCommand]
     private void Preflight() => Guard(() =>
     {
-        if (OfflinePreview || !RequireSaved()) return;
-        var input = _plans.Preflight(SelectedUid!, Day, SwitchAccountBeforeRun);
-        Status = $"v{input.Plan.PlanRevision} 预检通过 · {input.Plan.Steps.Skip(input.StartIndex).Count(s => s.Enabled)} 个待执行步骤";
+        if (OfflinePreview || _config is null || !RequireSaved()) return;
+        var check = _plans.Inspect(SelectedUid!, Day, _config.CaptureFrozenConfig().Config, SwitchAccountBeforeRun);
+        var input = check.Input;
+        var state = check.CanSubmit ? "预检通过" : "预检未通过";
+        var summary = $"v{input.Plan.PlanRevision} {state} · 游戏日 {check.GameDay} · {input.Plan.Steps.Skip(input.StartIndex).Count(s => s.Enabled)} 个待检查步骤";
+        var preview = check.Issues.OrderBy(issue => issue.Severity == "error" ? 0 : 1)
+            .Take(4).Select(issue => issue.Describe());
+        var details = check.Window.State switch
+        {
+            "available" => preview.Append($"游戏客户区 {check.Window.Width}×{check.Window.Height} · DPI {check.Window.DpiScale:P0}"),
+            "not_available" => preview.Append("游戏窗口尺寸待确认"),
+            _ => preview
+        };
+        if (check.Issues.Length > 4) details = details.Append($"另有 {check.Issues.Length - 4} 项预检结果");
+        Status = string.Join(Environment.NewLine, details.Prepend(summary));
     });
 
     [RelayCommand]
@@ -632,6 +639,8 @@ public sealed partial class PlanStepRow : ObservableObject
         AutoFightViewModel = strategies;
         if (strategies is null || step.DriverType != PlanService.Builtin || !OfflineBoardSettings.HasEditor(step.EntryRef)) return;
         Config = step.OfflineSettingsJson is { } saved ? OfflineBoardSettings.Parse(saved) : initial ?? new();
+        if (step.EntryRef == "auto_boss" && Config.OneDragon.AutoBossStrategyName is { } strategy)
+            Config.OneDragon.AutoBossStrategyName = OneDragonFlowConfig.NormalizeBossStrategyRef(strategy);
         Config.OneDragon.PropertyChanged += SettingsChanged;
         Config.AutoDomainConfig.PropertyChanged += SettingsChanged;
         Config.AutoArtifactSalvageConfig.PropertyChanged += SettingsChanged;

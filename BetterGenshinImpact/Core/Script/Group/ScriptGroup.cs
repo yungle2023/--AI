@@ -4,6 +4,7 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Text;
 using BetterGenshinImpact.Service;
+using BetterGenshinImpact.Service.Agent;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Newtonsoft.Json;
 using JsonSerializer = System.Text.Json.JsonSerializer;
@@ -50,19 +51,23 @@ public partial class ScriptGroup : ObservableObject
         return JsonSerializer.Serialize(this, ConfigService.JsonOptions);
     }
 
-    public void WriteToFileAtomically(string filePath)
+    public void WriteToFileAtomically(string filePath) => WriteToFileAtomically(filePath, overwrite: true);
+
+    internal void WriteToFileAtomically(string filePath, bool overwrite)
     {
         var json = ToJson();
         var fullPath = Path.GetFullPath(filePath);
         var directory = Path.GetDirectoryName(fullPath)
                         ?? throw new ArgumentException("配置组文件路径无效", nameof(filePath));
-        Directory.CreateDirectory(directory);
+        if (!Directory.Exists(directory))
+            AgentStartupAuthorization.PreserveProtectedParentOwnership(Directory.CreateDirectory(directory));
 
         var tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
         try
         {
             File.WriteAllText(tempPath, json, Utf8WithoutBom);
-            File.Move(tempPath, fullPath, overwrite: true);
+            AgentStartupAuthorization.PreserveProtectedParentOwnership(new FileInfo(tempPath));
+            File.Move(tempPath, fullPath, overwrite);
         }
         finally
         {

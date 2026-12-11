@@ -214,6 +214,208 @@ public sealed class AgentPlanTests : IDisposable
     }
 
     [Fact]
+    public async Task LegacyTemplateParametersRoundTripWithoutPinningUntilChanged()
+    {
+        var template = Asset("OneDragon/legacy.json", """{"CraftingBenchCountry":"枫丹","MinResinToKeep":-1}""");
+        var step = new AgentPlanStep("craft", PlanService.Builtin, "craft_resin", "合成树脂", true);
+        _plans.Save(Uid, Today, 0, [step], "user", template: "legacy");
+        using var semaphore = new SemaphoreSlim(1);
+        var runs = TestRuns(semaphore, (_, _) => Task.CompletedTask);
+        var session = Process.GetCurrentProcess().SessionId;
+        var handler = new AgentRequestHandler(new InstanceContext(BetterGiInstanceType.Primary, "plan", session),
+            () => true, () => 1, getInstallRoot: () => _root, runService: runs, plans: _plans);
+        Task<InstanceIpcEnvelope> Send(string operation, object args)
+        {
+            var data = JObject.FromObject(args, InstanceIpcProtocol.Serializer);
+            data["installRoot"] = _root;
+            return handler.HandleAsync(session, InstanceIpcEnvelope.Request(operation, data));
+        }
+
+        var read = await Send(AgentOperations.GetPlan, new { uid = Uid, day = Today });
+        var steps = (JArray)read.Data!["plan"]!["steps"]!;
+        var parameters = (JObject)steps[0]!["parameters"]!;
+        Assert.Equal(-1, (int)parameters["minResinToKeep"]!);
+        var unchanged = await Send(AgentOperations.SavePlan, new { uid = Uid, day = Today, expectedPlanRevision = 1, steps });
+        Assert.Equal(1, (long)unchanged.Data!["planRevision"]!);
+        Assert.Null(_plans.Get(Uid, Today)!.Steps[0].OfflineSettingsJson);
+        Assert.Equal(-1, _plans.Preflight(Uid, Today).Template!.MinResinToKeep);
+
+        parameters["craftingBenchCountry"] = "璃月";
+        var saved = await Send(AgentOperations.SavePlan, new { uid = Uid, day = Today, expectedPlanRevision = 1, steps });
+        Assert.Equal(2, (long)saved.Data!["planRevision"]!);
+        Assert.Equal("""{"CraftingBenchCountry":"枫丹","MinResinToKeep":-1}""", File.ReadAllText(template));
+        File.Delete(template);
+        var frozen = _plans.Preflight(Uid, Today);
+        Assert.Null(frozen.Template);
+        Assert.Equal("璃月", frozen.StepSettings[step.StepId].OneDragon.CraftingBenchCountry);
+        Assert.Equal(-1, frozen.StepSettings[step.StepId].OneDragon.MinResinToKeep);
+    }
+
+    [Fact]
+    public void DeepPreflightUsesTheCurrentGameDayAndSkipsUnusedSteps()
+    {
+        _clock.Now = new DateTimeOffset(2026, 12, 8, 3, 59, 0, TimeSpan.FromHours(8));
+        var settings = new OfflineBoardSettings();
+        settings.OneDragon.WeeklyDomainEnabled = true;
+        settings.OneDragon.MondayDomainName = BetterGenshinImpact.GameTask.AutoDomain.AutoDomainTask.TrainingGuideOption;
+        settings.OneDragon.MondayPartyName = "[";
+        settings.OneDragon.AutoBossName = "不存在的首领";
+        settings.OneDragon.AutoBossStrategyName = "missing-boss";
+        settings.OneDragon.LeyLineRunMonday = false;
+        settings.OneDragon.DailyRewardPartyName = "[";
+        settings.OneDragon.CraftingBenchCountry = "无效地区";
+        var entries = new[] { "claim_daily_rewards", "auto_domain", "auto_boss", "auto_ley_line_outcrop", "craft_resin" };
+        var steps = entries.Select(entry => new AgentPlanStep(entry, PlanService.Builtin, entry, entry, true,
+            OfflineSettingsJson: settings.Serialize())).ToArray();
+        steps[^1] = steps[^1] with { Enabled = false };
+        _plans.Save(Uid, Today, 0, steps, "user", offlineNextStepId: "auto_domain");
+        var config = new AllConfig { AutoFightConfig = { StrategyName = "missing-domain" } };
+
+        var monday = _plans.Inspect(Uid, Today, config);
+        Assert.Equal("2026-12-07", monday.GameDay);
+        Assert.False(monday.CanSubmit);
+        Assert.Contains(monday.Issues, issue => issue.Code == "plan_day_differs" && issue.Severity == "warning");
+        Assert.Contains(monday.Issues, issue => issue.Code == "invalid_party_pattern" &&
+            issue.StepId == "auto_domain" && issue.Parameter == "mondayPartyName");
+        Assert.Contains(monday.Issues, issue => issue.Code == "unknown_boss" && issue.StepId == "auto_boss");
+        Assert.Contains(monday.Issues, issue => issue.Code == "invalid_fight_strategy" &&
+            issue.StepId == "auto_boss" && issue.Parameter == "autoBossStrategyName");
+        Assert.Contains(monday.Issues, issue => issue.Code == "ley_line_not_scheduled" && issue.Severity == "warning");
+        Assert.DoesNotContain(monday.Issues, issue => issue.Code == "domain_required" ||
+            issue.StepId is "claim_daily_rewards" or "craft_resin");
+
+        _clock.Now = _clock.Now.AddMinutes(1);
+        var tuesday = _plans.Inspect(Uid, Today, config);
+        Assert.Equal("2026-12-08", tuesday.GameDay);
+        Assert.Contains(tuesday.Issues, issue => issue.Code == "domain_required" && issue.Parameter == "domainName");
+        Assert.DoesNotContain(tuesday.Issues, issue => issue.Code is "invalid_party_pattern" or "ley_line_not_scheduled");
+    }
+
+    [Fact]
+    public void PreflightUsesTheEffectiveLeyLineTypeWithoutMutatingGlobalSettings()
+    {
+        var settings = new OfflineBoardSettings();
+        var config = new AllConfig();
+        config.AutoLeyLineOutcropConfig.LeyLineOutcropType = "黄花（摩拉）";
+        config.AutoFightConfig.StrategyName = "ley";
+        Asset("AutoFight/ley.txt", "娜维娅 e");
+        _plans.Save(Uid, Today, 0, [new("ley", PlanService.Builtin, "auto_ley_line_outcrop", "地脉花", true,
+            OfflineSettingsJson: settings.Serialize())], "user");
+        Assert.True(_plans.Inspect(Uid, Today, config).CanSubmit);
+        Assert.Equal("藏金之花", settings.OneDragon.GetLeyLineConfig(DayOfWeek.Saturday, config.AutoLeyLineOutcropConfig).type);
+        Assert.Equal("黄花（摩拉）", config.AutoLeyLineOutcropConfig.LeyLineOutcropType);
+
+        config.AutoLeyLineOutcropConfig.LeyLineOutcropType = "";
+        Assert.True(_plans.Inspect(Uid, Today, config).CanSubmit);
+        Assert.Equal("启示之花", settings.OneDragon.GetLeyLineConfig(DayOfWeek.Saturday, config.AutoLeyLineOutcropConfig).type);
+        config.AutoLeyLineOutcropConfig.LeyLineOutcropType = "无效花种";
+        Assert.Contains(_plans.Inspect(Uid, Today, config).Issues, issue => issue.Code == "invalid_ley_line_type");
+    }
+
+    [Fact]
+    public void FightWaypointsRequireAnAvailableAutomaticStrategy()
+    {
+        var route = Asset("AutoPathing/route.json", """{"positions":[{"x":1,"y":2}]}""");
+        Asset("ScriptGroup/route.json", """{"Projects":[{"Type":"Pathing","Name":"route.json","Status":"Enabled"}]}""");
+        _plans.Save(Uid, Today, 0, [new("route", PlanService.Group, "route", "路线", true)], "user");
+        Assert.True(_plans.Inspect(Uid, Today, new()).CanSubmit);
+
+        File.WriteAllText(route, """{"positions":[{"x":1,"y":2,"action":"fight"}]}""");
+        Assert.Contains(_plans.Inspect(Uid, Today, new()).Issues,
+            issue => issue.Code == "invalid_fight_strategy" && issue.AssetRef == "route.json");
+        Assert.Throws<PlanException>(() => _plans.CreateScriptGroup("无战斗策略", [new("route", "route.json", 1)], null));
+        Asset("AutoFight/available.txt", "娜维娅 e");
+        Assert.True(_plans.Inspect(Uid, Today, new()).CanSubmit);
+        Assert.Equal("有战斗策略", _plans.CreateScriptGroup("有战斗策略", [new("route", "route.json", 1)], null).Entry.EntryRef);
+    }
+
+    [Fact]
+    public void DeepPreflightResolvesNativeTargetsAndLocalStrategies()
+    {
+        var domainStrategy = Asset("AutoFight/favorites/domain.txt", "娜维娅 e");
+        Asset("AutoFight/favorites/boss.json", """{"info":{"name":"boss"},"actions":[{"name":"attack"}]}""");
+        var settings = new OfflineBoardSettings();
+        settings.OneDragon.DomainName = "仲夏庭园";
+        settings.OneDragon.AutoBossName = "急冻树";
+        settings.OneDragon.AutoBossStrategyName = "favorites/boss";
+        var json = settings.Serialize();
+        _plans.Save(Uid, Today, 0, [
+            new("domain", PlanService.Builtin, "auto_domain", "秘境", true, OfflineSettingsJson: json),
+            new("boss", PlanService.Builtin, "auto_boss", "首领", true, OfflineSettingsJson: json)
+        ], "user");
+        var config = new AllConfig { AutoFightConfig = { StrategyName = @"favorites\domain" } };
+        var preview = _plans.Inspect(Uid, Today, config);
+        Assert.True(preview.CanSubmit, string.Join(Environment.NewLine, preview.Issues.Select(issue => issue.Describe())));
+        Assert.Empty(preview.Issues);
+        var board = new TargetBoardViewModel(_plans, runs: null, config: null);
+        board.OpenOfflinePreview();
+        Assert.Equal(@"favorites\boss", board.Steps.Single(row => row.Value.StepId == "boss").SelectedConfig!.AutoBossStrategyName);
+        File.WriteAllText(domainStrategy, "没有角色也没有指令");
+        Assert.Contains(_plans.Inspect(Uid, Today, config).Issues, issue =>
+            issue.Code == "invalid_fight_strategy" && issue.StepId == "domain");
+    }
+
+    [Fact]
+    public void DeepPreflightRejectsBrokenProjectsAndSubmitRechecksRepairedAssets()
+    {
+        Asset("ScriptGroup/deep.json", """
+            {"Projects":[
+                {"Type":"Javascript","FolderName":"inspect","Status":"Enabled","RunNum":1},
+                {"Type":"Pathing","FolderName":"routes","Name":"sample.json","Status":"Enabled","RunNum":1},
+                {"Type":"KeyMouse","Name":"sample.json","Status":"Enabled","RunNum":1}
+            ]}
+            """);
+        var manifest = Asset("JsScript/inspect/manifest.json", """{"name":"Inspect","version":"1.0.0","main":"main.js","bgi_version":"999.0.0"}""");
+        Asset("JsScript/inspect/main.js", "void 0;");
+        var image = Asset("JsScript/inspect/assets/broken.png", "text written in place of an image");
+        Asset("AutoPathing/routes/sample.json", """{"positions":[]}""");
+        var macro = Asset("KeyMouseScript/sample.json", """{"macroEvents":[]}""");
+        _plans.Save(Uid, Today, 0, [new("group", PlanService.Group, "deep", "脚本组", true)], "user");
+
+        var preview = _plans.Inspect(Uid, Today, new());
+        Assert.False(preview.CanSubmit);
+        Assert.Equal(["script_requires_newer_version", "invalid_script_image", "empty_pathing_route", "empty_key_mouse_script"],
+            preview.Issues.Where(issue => issue.Severity == "error").Select(issue => issue.Code));
+        Assert.Contains(preview.Issues, issue => issue.AssetRef == "JsScript/inspect/assets/broken.png");
+        using var semaphore = new SemaphoreSlim(1);
+        var runs = TestRuns(semaphore, (_, _) => throw new InvalidOperationException("本测试只检查提交前校验"));
+        Assert.Equal("plan_preflight_failed", Assert.Throws<PlanException>(() => _plans.Submit(runs, Uid, Today, 1, null, new(), 1)).Code);
+        Assert.Equal(1, semaphore.CurrentCount);
+        Assert.Empty(runs.ListRuns($"{Uid}/{Today}", 1));
+
+        File.WriteAllText(manifest, """{"name":"Inspect","version":"1.0.0","main":"main.js"}""");
+        File.WriteAllBytes(image, [137, 80, 78, 71, 13, 10, 26, 10]);
+        var control = Asset("AutoPathing/routes/control.json5", """{"ref":"shared.json5"}""");
+        Asset("AutoPathing/routes/shared.json5", """{"global_cover":{"positions":[{"x":1,"y":2}]}}""");
+        File.WriteAllText(macro, """{"macroEvents":[{"type":1,"time":0}]}""");
+        Assert.True(_plans.Inspect(Uid, Today, new()).CanSubmit);
+
+        var savedTimestamp = File.GetLastWriteTimeUtc(control);
+        File.WriteAllText(control, """{"ref":"control.json5"}""");
+        File.SetLastWriteTimeUtc(control, savedTimestamp);
+        Assert.Contains(_plans.Inspect(Uid, Today, new()).Issues, issue =>
+            issue.Code == "invalid_plan_asset" && issue.Message.Contains("循环引用"));
+        File.WriteAllText(control, """{"ref":"shared.json5"}""");
+        File.WriteAllText(image, "replaced after preflight");
+        Assert.Equal("plan_preflight_failed", Assert.Throws<PlanException>(() => _plans.Submit(runs, Uid, Today, 1, null, new(), 1)).Code);
+        File.Delete(Path.Combine(Path.GetDirectoryName(manifest)!, "main.js"));
+        var missing = Assert.Throws<PlanException>(() => _plans.Inspect(Uid, Today, new()));
+        Assert.Equal("invalid_plan_asset", missing.Code);
+        Assert.Equal("JsScript/inspect/main.js", JObject.FromObject(missing.Details!, InstanceIpcProtocol.Serializer)["assetRef"]?.Value<string>());
+    }
+
+    [Fact]
+    public void WindowPreflightReportsKnownDimensionsAndAllowsOfflineChecks()
+    {
+        Assert.Null(PlanService.CheckPlanWindow(new("not_available"), switchAccount: false));
+        Assert.Null(PlanService.CheckPlanWindow(new("available", 2560, 1440, 1.5f), switchAccount: true));
+        Assert.Equal("game_window_minimized", PlanService.CheckPlanWindow(new("minimized"), switchAccount: false)!.Code);
+        Assert.Equal("game_window_resolution", PlanService.CheckPlanWindow(new("available", 1920, 1200, 1.25f), switchAccount: false)!.Code);
+        Assert.Equal("game_window_low_resolution", PlanService.CheckPlanWindow(new("available", 1280, 720, 1.5f), switchAccount: true)!.Code);
+        Assert.Equal("game_window_resolution", PlanService.CheckPlanWindow(new("available", 960, 540, 1f), switchAccount: true)!.Code);
+    }
+
+    [Fact]
     public void PreflightCapturesRawBytesAndRejectsUnsupportedInputs()
     {
         const string groupJson = """

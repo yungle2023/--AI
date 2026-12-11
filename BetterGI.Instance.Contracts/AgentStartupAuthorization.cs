@@ -641,14 +641,48 @@ internal static class AgentStartupAuthorization
             throw new InvalidOperationException($"受保护条目「{entry.FullName}」所有者未归属管理员，请重新在「连接 AI」页点击开启免 UAC 启动以加固权限。");
         }
 
-        var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>();
-        if (rules.Any(rule => rule.AccessControlType == AccessControlType.Allow &&
+        if (HasUntrustedWriteRules(security))
+            throw new InvalidOperationException($"当前安装目录条目「{entry.FullName}」允许普通程序改写。请重新开启授权以收紧目录权限或使用受保护目录。");
+    }
+
+    private static bool HasUntrustedWriteRules(FileSystemSecurity security) =>
+        new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl is null ||
+        security.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>()
+            .Any(rule => rule.AccessControlType == AccessControlType.Allow &&
             (rule.PropagationFlags & PropagationFlags.InheritOnly) == 0 &&
             (((int)rule.FileSystemRights & GenericWriteOrAll) != 0 || (rule.FileSystemRights & ChangeRights) != 0) &&
-            !IsTrusted((SecurityIdentifier)rule.IdentityReference)))
+            !IsTrusted((SecurityIdentifier)rule.IdentityReference));
+
+    internal static void PreserveProtectedParentOwnership(FileSystemInfo entry)
+    {
+        var parent = entry is DirectoryInfo dir ? dir.Parent : ((FileInfo)entry).Directory;
+        if (parent is null || (parent.Attributes & FileAttributes.ReparsePoint) != 0) return;
+        var parentSecurity = parent.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+        if (parentSecurity.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner ||
+            !IsTrusted(owner) || HasUntrustedWriteRules(parentSecurity)) return;
+
+        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException($"不能发布包含重解析点的受保护条目：{entry.FullName}");
+        if (entry is DirectoryInfo directory)
         {
-            throw new InvalidOperationException($"当前安装目录条目「{entry.FullName}」允许普通程序改写。请重新开启授权以收紧目录权限或使用受保护目录。");
+            var security = directory.GetAccessControl(AccessControlSections.Owner);
+            if (security.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier current || !IsTrusted(current))
+            {
+                security.SetOwner(AdministratorsSid);
+                directory.SetAccessControl(security);
+            }
         }
+        else
+        {
+            var file = (FileInfo)entry;
+            var security = file.GetAccessControl(AccessControlSections.Owner);
+            if (security.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier current || !IsTrusted(current))
+            {
+                security.SetOwner(AdministratorsSid);
+                file.SetAccessControl(security);
+            }
+        }
+        VerifyProtectedEntry(entry);
     }
 
     private static bool IsTrusted(SecurityIdentifier identity) =>

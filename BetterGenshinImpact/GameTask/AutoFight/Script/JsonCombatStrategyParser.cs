@@ -40,6 +40,21 @@ public static class JsonCombatStrategyParser
     /// <exception cref="InvalidOperationException">解析失败或格式错误</exception>
     public static JsonCombatStrategy Parse(string json)
     {
+        try
+        {
+            var strategy = ParseDefinition(json);
+            Logger.LogInformation("JSON 战斗策略加载完成：{Name}，共 {Count} 个动作", strategy.Info.Name, strategy.Actions.Count);
+            return strategy;
+        }
+        catch (InvalidOperationException ex)
+        {
+            Logger.LogError("JSON 战斗策略解析失败：{Message}", ex.Message);
+            throw;
+        }
+    }
+
+    internal static JsonCombatStrategy ParseDefinition(string json)
+    {
         JsonCombatStrategy? strategy;
         try
         {
@@ -47,33 +62,26 @@ public static class JsonCombatStrategyParser
         }
         catch (JsonException ex)
         {
-            Logger.LogError("JSON 战斗策略解析失败：{Msg}", ex.Message);
             throw new InvalidOperationException($"JSON 战斗策略格式错误：{ex.Message}", ex);
         }
 
         if (strategy == null)
         {
-            Logger.LogError("JSON 战斗策略反序列化结果为空");
             throw new InvalidOperationException("JSON 战斗策略反序列化失败");
         }
 
         if (strategy.Info == null)
         {
-            Logger.LogError("JSON 战斗策略缺少 Info 节点");
             throw new InvalidOperationException("JSON 战斗策略缺少 Info 节点");
         }
 
         if (strategy.Actions == null || strategy.Actions.Count == 0)
         {
-            Logger.LogError("JSON 战斗策略缺少 Actions 节点或动作为空");
             throw new InvalidOperationException("JSON 战斗策略中未定义任何动作");
         }
 
         // 校验动作合法性（名称需能作为条件标识符解析；index 允许重复）
         ValidateActions(strategy.Actions);
-
-        Logger.LogInformation("JSON 战斗策略加载完成：{Name}，共 {Count} 个动作",
-            strategy.Info.Name, strategy.Actions.Count);
 
         return strategy;
     }
@@ -91,7 +99,6 @@ public static class JsonCombatStrategyParser
         {
             if (!string.IsNullOrEmpty(action.Name) && !ConditionEvaluator.IsValidActionName(action.Name, actionNames))
             {
-                Logger.LogError("JSON 战斗策略中动作名称无法作为条件标识符解析（不能是布尔字面量、纯数字，不能含空白、逗号、运算符等，也不能与内置条件函数同名）：{Name}", action.Name);
                 throw new InvalidOperationException($"JSON 战斗策略中动作名称无法作为条件标识符解析：{action.Name}");
             }
         }

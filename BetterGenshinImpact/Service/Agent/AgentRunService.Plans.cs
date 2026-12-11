@@ -365,8 +365,7 @@ public sealed partial class AgentRunService
                 break;
             case "auto_stygian_onslaught":
                 var stygian = CloneSection(config.AutoStygianOnslaughtConfig);
-                if (string.IsNullOrEmpty(stygian.StrategyName))
-                    stygian.StrategyName = "根据队伍自动选择";
+                stygian.StrategyName = EffectivePlanStrategyName(stygian.StrategyName);
                 var stygianParam = new AutoStygianOnslaughtParam();
                 stygianParam.SetAutoStygianOnslaughtConfig(stygian);
                 await new AutoStygianOnslaughtTask(stygianParam, ResolvePlanStrategy(stygian.StrategyName)).RunInPlanAsync(ct);
@@ -400,7 +399,10 @@ public sealed partial class AgentRunService
         JsonConvert.DeserializeObject<T>(JsonConvert.SerializeObject(section)) ?? new();
 
     private static string ResolvePlanStrategy(string? name) =>
-        ResolveFightStrategyOrThrow(string.IsNullOrEmpty(name) ? "根据队伍自动选择" : name);
+        ResolveFightStrategyOrThrow(EffectivePlanStrategyName(name));
+
+    internal static string EffectivePlanStrategyName(string? name) =>
+        string.IsNullOrEmpty(name) ? "根据队伍自动选择" : name;
 
     private static Action? BossProgressCallback(FrozenPlan input, AgentPlanStep step, OfflineBoardSettings? settings)
     {
@@ -418,17 +420,17 @@ public sealed partial class AgentRunService
 
     private static AutoBossTask BuildPlanBoss(OneDragonFlowConfig t, Action? onRewardClaimed)
     {
+        if (t.IsBossRunLimitReached) throw new AgentTaskFailureException("step_skipped", "首领累计次数已达上限。");
         if (string.IsNullOrWhiteSpace(t.AutoBossName)) throw new InvalidOperationException("模板未选择首领。");
         var p = AutoBossParam.CreateWithoutDefaultConfig(ResolvePlanStrategy(t.AutoBossStrategyName));
         p.BossName = t.AutoBossName;
-        p.StrategyName = string.IsNullOrEmpty(t.AutoBossStrategyName) ? "根据队伍自动选择" : t.AutoBossStrategyName;
+        p.StrategyName = EffectivePlanStrategyName(t.AutoBossStrategyName);
         p.TeamName = t.AutoBossTeamName;
         p.SpecifyRunCount = t.AutoBossSpecifyRunCount;
         p.RunCount = t.AutoBossRunCount;
         if (p.SpecifyRunCount && t.AutoBossTotalRunCountLimit > 0)
         {
             var remaining = t.AutoBossTotalRunCountLimit - t.AutoBossCompletedRunCount;
-            if (remaining <= 0) throw new AgentTaskFailureException("step_skipped", "首领累计次数已达上限。");
             p.RunCount = Math.Min(p.RunCount, remaining);
             p.RewardClaimedCallback = () =>
             {

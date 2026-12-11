@@ -7,6 +7,13 @@ namespace BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
 [Serializable]
 public partial class AutoLeyLineOutcropConfig : ObservableObject
 {
+    internal static string ResolveType(string? type) => type?.Trim() switch
+    {
+        null or "" or "蓝花（经验书）" => "启示之花",
+        "黄花（摩拉）" => "藏金之花",
+        var value => value
+    };
+
     public AutoLeyLineOutcropConfig()
     {
         AttachFightConfigEvents(_fightConfig);

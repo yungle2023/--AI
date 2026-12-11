@@ -59,6 +59,8 @@ public partial class OneDragonFlowConfig : ObservableObject
     [ObservableProperty]
     private string _autoBossStrategyName = "根据队伍自动选择";
 
+    internal static string NormalizeBossStrategyRef(string value) => value.Replace('/', '\\');
+
     [ObservableProperty]
     private string _autoBossTeamName = string.Empty;
 
@@ -91,6 +93,10 @@ public partial class OneDragonFlowConfig : ObservableObject
     
     [ObservableProperty]
     private int _autoBossTimeout = 240;
+
+    internal bool IsBossRunLimitReached => AutoBossSpecifyRunCount && AutoBossTotalRunCountLimit > 0 &&
+        AutoBossCompletedRunCount >= AutoBossTotalRunCountLimit;
+
     partial void OnAutoBossSpecifyRunCountChanged(bool value)
     {
         if (value)
@@ -321,58 +327,48 @@ public partial class OneDragonFlowConfig : ObservableObject
     // 通过当天（4点起始）是哪一天来返回配置
     public (string partyName, string domainName, string sundaySelectedValue) GetDomainConfig()
     {
-        if (WeeklyDomainEnabled)
+        var (party, domain, reward, _, _, _) = GetDomainSchedule(
+            WeeklyDomainEnabled ? ServerTimeHelper.GetServerTimeNow().AddHours(-4).DayOfWeek : default);
+        return (party, domain, reward);
+    }
+
+    internal (string Party, string Domain, string Reward, string PartyField, string DomainField, string RewardField)
+        GetDomainSchedule(DayOfWeek day)
+    {
+        if (!WeeklyDomainEnabled)
+            return (PartyName, DomainName, SundayEverySelectedValue, "partyName", "domainName", "sundayEverySelectedValue");
+
+        var (party, domain, reward) = day switch
         {
-            var serverTime = ServerTimeHelper.GetServerTimeNow();
-            var dayOfWeek = (serverTime.Hour >= 4 ? serverTime : serverTime.AddDays(-1)).DayOfWeek;
-            return dayOfWeek switch
-            {
-                DayOfWeek.Monday => (GetWeeklyPartyName(MondayPartyName), GetWeeklyDomainName(MondayDomainName), GetWeeklySelectedValue(MondaySelectedValue)),
-                DayOfWeek.Tuesday => (GetWeeklyPartyName(TuesdayPartyName), GetWeeklyDomainName(TuesdayDomainName), GetWeeklySelectedValue(TuesdaySelectedValue)),
-                DayOfWeek.Wednesday => (GetWeeklyPartyName(WednesdayPartyName), GetWeeklyDomainName(WednesdayDomainName), GetWeeklySelectedValue(WednesdaySelectedValue)),
-                DayOfWeek.Thursday => (GetWeeklyPartyName(ThursdayPartyName), GetWeeklyDomainName(ThursdayDomainName), GetWeeklySelectedValue(ThursdaySelectedValue)),
-                DayOfWeek.Friday => (GetWeeklyPartyName(FridayPartyName), GetWeeklyDomainName(FridayDomainName), GetWeeklySelectedValue(FridaySelectedValue)),
-                DayOfWeek.Saturday => (GetWeeklyPartyName(SaturdayPartyName), GetWeeklyDomainName(SaturdayDomainName), GetWeeklySelectedValue(SaturdaySelectedValue)),
-                DayOfWeek.Sunday => (GetWeeklyPartyName(SundayPartyName), GetWeeklyDomainName(SundayDomainName), GetWeeklySelectedValue(SundaySelectedValue)),
-                _ => (PartyName, DomainName, SundayWeeklySelectedValue)
-            };
-        }
-        else
-        {
-            return (PartyName, DomainName, SundayEverySelectedValue);
-        }
-    }
-
-    private string GetWeeklyPartyName(string partyName)
-    {
-        return string.IsNullOrWhiteSpace(partyName) ? PartyName : partyName;
-    }
-
-    private string GetWeeklyDomainName(string domainName)
-    {
-        return string.IsNullOrWhiteSpace(domainName) ? DomainName : domainName;
-    }
-
-    private string GetWeeklySelectedValue(string selectedValue)
-    {
-        return string.IsNullOrWhiteSpace(selectedValue) || selectedValue == "0" ? SundayWeeklySelectedValue : selectedValue;
+            DayOfWeek.Monday => (MondayPartyName, MondayDomainName, MondaySelectedValue),
+            DayOfWeek.Tuesday => (TuesdayPartyName, TuesdayDomainName, TuesdaySelectedValue),
+            DayOfWeek.Wednesday => (WednesdayPartyName, WednesdayDomainName, WednesdaySelectedValue),
+            DayOfWeek.Thursday => (ThursdayPartyName, ThursdayDomainName, ThursdaySelectedValue),
+            DayOfWeek.Friday => (FridayPartyName, FridayDomainName, FridaySelectedValue),
+            DayOfWeek.Saturday => (SaturdayPartyName, SaturdayDomainName, SaturdaySelectedValue),
+            DayOfWeek.Sunday => (SundayPartyName, SundayDomainName, SundaySelectedValue),
+            _ => (string.Empty, string.Empty, string.Empty)
+        };
+        var prefix = day.ToString().ToLowerInvariant();
+        var defaultParty = string.IsNullOrWhiteSpace(party);
+        var defaultDomain = string.IsNullOrWhiteSpace(domain);
+        var defaultReward = string.IsNullOrWhiteSpace(reward) || reward == "0";
+        return (defaultParty ? PartyName : party, defaultDomain ? DomainName : domain,
+            defaultReward ? SundayWeeklySelectedValue : reward, defaultParty ? "partyName" : prefix + "PartyName",
+            defaultDomain ? "domainName" : prefix + "DomainName", defaultReward ? "sundayWeeklySelectedValue" : prefix + "SelectedValue");
     }
 
     public bool ShouldRunLeyLineToday()
     {
-        if (!LeyLineRunMonday
-            && !LeyLineRunTuesday
-            && !LeyLineRunWednesday
-            && !LeyLineRunThursday
-            && !LeyLineRunFriday
-            && !LeyLineRunSaturday
-            && !LeyLineRunSunday)
-        {
-            return true;
-        }
+        return !HasLeyLineSchedule || ShouldRunLeyLineOn(ServerTimeHelper.GetServerTimeNow().AddHours(-4).DayOfWeek);
+    }
 
-        var serverTime = ServerTimeHelper.GetServerTimeNow();
-        var dayOfWeek = (serverTime.Hour >= 4 ? serverTime : serverTime.AddDays(-1)).DayOfWeek;
+    private bool HasLeyLineSchedule => LeyLineRunMonday || LeyLineRunTuesday || LeyLineRunWednesday ||
+        LeyLineRunThursday || LeyLineRunFriday || LeyLineRunSaturday || LeyLineRunSunday;
+
+    internal bool ShouldRunLeyLineOn(DayOfWeek dayOfWeek)
+    {
+        if (!HasLeyLineSchedule) return true;
         return dayOfWeek switch
         {
             DayOfWeek.Monday => LeyLineRunMonday,
@@ -386,10 +382,11 @@ public partial class OneDragonFlowConfig : ObservableObject
         };
     }
 
-    public (string type, string country) GetLeyLineConfigForToday(AutoLeyLineOutcropConfig fallback)
+    public (string type, string country) GetLeyLineConfigForToday(AutoLeyLineOutcropConfig fallback) =>
+        GetLeyLineConfig(ServerTimeHelper.GetServerTimeNow().AddHours(-4).DayOfWeek, fallback);
+
+    internal (string type, string country) GetLeyLineConfig(DayOfWeek dayOfWeek, AutoLeyLineOutcropConfig fallback)
     {
-        var serverTime = ServerTimeHelper.GetServerTimeNow();
-        var dayOfWeek = (serverTime.Hour >= 4 ? serverTime : serverTime.AddDays(-1)).DayOfWeek;
         var (type, country) = dayOfWeek switch
         {
             DayOfWeek.Monday => (LeyLineMondayType, LeyLineMondayCountry),
@@ -412,7 +409,7 @@ public partial class OneDragonFlowConfig : ObservableObject
             country = fallback.Country;
         }
 
-        return (type, country);
+        return (AutoLeyLineOutcropConfig.ResolveType(type), country);
     }
 
     #endregion

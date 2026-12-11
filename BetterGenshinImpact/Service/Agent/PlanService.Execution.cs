@@ -31,7 +31,7 @@ public sealed partial class PlanService
         var date = Day(day);
         return runs.SubmitPlan($"{Uid(uid)}/{date}", requestId, revision, config, switchAccount, () =>
         {
-            lock (_sync) return FreezeForRun(uid, date, expected, switchAccount);
+            lock (_sync) return FreezeForRun(uid, date, expected, config, switchAccount);
         });
     }
 
@@ -52,21 +52,22 @@ public sealed partial class PlanService
             {
                 return new FrozenPlanBatch(normalized.Select(entry =>
                 {
-                    try { return FreezeForRun(entry.Uid, entry.Day!, entry.ExpectedPlanRevision, switchAccount: true); }
+                    try { return FreezeForRun(entry.Uid, entry.Day!, entry.ExpectedPlanRevision, config, switchAccount: true); }
                     catch (PlanException ex)
                     {
-                        throw new PlanException(ex.Code, $"账号 {entry.Uid}：{ex.Message}", new { entry.Uid, ex.Details });
+                        throw new PlanException(ex.Code, $"账号 {entry.Uid}：{ex.Message}", new BatchPlanError(entry.Uid, ex.Details));
                     }
                 }).ToArray(), continueOnError);
             }
         });
     }
 
-    private FrozenPlan FreezeForRun(string uid, string day, long expected, bool switchAccount)
+    private FrozenPlan FreezeForRun(string uid, string day, long expected, AllConfig config, bool switchAccount)
     {
         var plan = Get(uid, day);
         CheckRevision(plan, expected);
         var frozen = Freeze(plan);
+        RequireValidInputs(frozen, config);
         return frozen with
         {
             SaveBossProgress = (stepId, previous, updated) =>
@@ -150,7 +151,7 @@ public sealed partial class PlanService
         }
     }
 
-    private FrozenPlan Freeze(AgentAccountPlan? plan)
+    private FrozenPlan Freeze(AgentAccountPlan? plan, ScriptGroup? pendingGroup = null)
     {
         if (plan is null) throw new PlanException("plan_not_found", "该账号在所选日期没有已保存的计划。");
         var startIndex = ExecutionStartIndex(plan.Steps, plan.OfflineNextStepId);
@@ -191,6 +192,7 @@ public sealed partial class PlanService
 
         foreach (var step in stepsToRun)
         {
+            string? checkedAsset = null;
             try
             {
                 if (step.DriverType == Builtin)
@@ -207,12 +209,17 @@ public sealed partial class PlanService
                 }
                 if (step.DriverType != Group) throw new PlanException("unknown_entry", step.DriverType);
                 if (groups.ContainsKey(step.EntryRef)) continue;
-                var groupJson = Capture(AssetPath("ScriptGroup", step.EntryRef), "script_group");
+                var groupPath = AssetPath("ScriptGroup", step.EntryRef);
+                var groupRef = Path.GetRelativePath(_user, groupPath).Replace('\\', '/');
+                checkedAsset = groupRef;
+                var groupJson = pendingGroup is { } draft && draft.Name == step.EntryRef
+                    ? draft.ToJson() : Capture(groupPath, "script_group");
                 var group = ScriptGroup.FromJson(groupJson);
                 var enabled = group.Projects.Where(p => p.Status == "Enabled").ToArray();
                 if (enabled.Length == 0) throw new PlanException("empty_script_group", "配置组没有启用的项目。");
                 foreach (var p in enabled)
                 {
+                    checkedAsset = groupRef;
                     if (p.Type == "Shell") throw new PlanException("unsupported_shell_project", "配置组包含启用的 Shell 项目。");
                     if (p.RunNum < 1) throw new PlanException("invalid_repeat_count", $"项目「{p.Name}」执行次数为零。");
                     switch (p.Type)
@@ -220,20 +227,27 @@ public sealed partial class PlanService
                         case "Javascript":
                             if (scripts.ContainsKey(p.FolderName)) break;
                             var folder = Path.Combine(_user, "JsScript", AssetName(p.FolderName));
-                            var manifestJson = Capture(Path.Combine(folder, "manifest.json"), "js_manifest");
+                            var manifestPath = Path.Combine(folder, "manifest.json");
+                            checkedAsset = Path.GetRelativePath(_user, manifestPath).Replace('\\', '/');
+                            var manifestJson = Capture(manifestPath, "js_manifest");
                             var manifest = Manifest.FromJson(manifestJson);
                             var main = ChildPath(folder, manifest.Main);
-                            manifest.Validate(folder);
+                            checkedAsset = Path.GetRelativePath(_user, main).Replace('\\', '/');
+                            manifest.ValidateFiles(folder);
                             var code = Capture(main, "js_main");
                             if (string.IsNullOrWhiteSpace(code))
                                 throw new InvalidDataException("JS 主入口为空。");
                             scripts.Add(p.FolderName, new(folder, manifestJson, code));
                             break;
                         case "KeyMouse":
-                            RequireFile(ChildPath(Path.Combine(_user, "KeyMouseScript"), p.Name));
+                            var macro = ChildPath(Path.Combine(_user, "KeyMouseScript"), p.Name);
+                            checkedAsset = Path.GetRelativePath(_user, macro).Replace('\\', '/');
+                            RequireFile(macro);
                             break;
                         case "Pathing":
-                            RequireFile(ChildPath(Path.Combine(_user, "AutoPathing"), Path.Combine(p.FolderName, p.Name)));
+                            var route = ChildPath(Path.Combine(_user, "AutoPathing"), Path.Combine(p.FolderName, p.Name));
+                            checkedAsset = Path.GetRelativePath(_user, route).Replace('\\', '/');
+                            RequireFile(route);
                             break;
                         default: throw new PlanException("unsupported_project", $"未知项目类型「{p.Type}」。");
                     }
@@ -243,7 +257,7 @@ public sealed partial class PlanService
             catch (Exception ex)
             {
                 throw new PlanException((ex as PlanException)?.Code ?? "invalid_plan_asset",
-                    $"步骤「{step.DisplayName}」：{ex.Message}", new { step.StepId });
+                    $"步骤「{step.DisplayName}」：{ex.Message}", new { step.StepId, step.DisplayName, AssetRef = checkedAsset });
             }
         }
 

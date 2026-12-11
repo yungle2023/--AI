@@ -10,104 +10,83 @@ namespace BetterGenshinImpact.Core.Script.Utils;
 
 public class JsonMerger
 {
-    private static string ControlFileName = "control.json5";
-    private class CacheItem
-    {
-        public DateTime LastWriteTimeUtc { get; set; }
-        public JObject? JObject { get; set; }
-    }
+    private const string ControlFileName = "control.json5";
+    private sealed record CacheItem(DateTime LastWriteTimeUtc, JObject Control);
 
     // 用于存储多个文件的缓存
-    private static readonly Dictionary<string, CacheItem> _cache = new Dictionary<string, CacheItem>();
+    private static readonly Dictionary<string, CacheItem> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object _cacheLock = new();
 
     /// <summary>
     /// 从缓存读取 JObject，如果文件有更新则重新读取解析
     /// </summary>
-    /// <param name="filePath">文件完整路径</param>
+    /// <param name="path">文件或目录路径</param>
     /// <returns>JObject</returns>
-    public static JObject? GetCtrJObject(string path)
+    public static JObject? GetCtrJObject(string path) => GetCtrJObject(path, refresh: false);
+
+    private static JObject? GetCtrJObject(string path, bool refresh)
     {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var filePath = Path.GetFullPath(path);
+        while (true)
+        {
+            if (Directory.Exists(filePath)) filePath = Path.Combine(filePath, ControlFileName);
+            if (!visited.Add(filePath))
+                throw new InvalidDataException($"路线控制文件存在循环引用：{Path.GetFileName(filePath)}");
+            if (!File.Exists(filePath)) return null;
 
-;       string filePath = path;
-        
-        if (File.Exists(path))
-        {
-            filePath = path;
+            var control = ReadControlFile(filePath, refresh);
+            var reference = (string?)control["ref"];
+            if (string.IsNullOrEmpty(reference)) return control;
+            filePath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(filePath)!, reference));
         }
-        else if (Directory.Exists(filePath))
-        {
-            filePath=Path.Combine(path, ControlFileName);
-        }
-        else
-        {
-            return null;
-        }
+    }
 
-        DateTime lastWriteTimeUtc = File.GetLastWriteTimeUtc(filePath);
+    public static JObject? GetRefFile(JObject control, string filePath)
+    {
+        var reference = (string?)control["ref"];
+        return string.IsNullOrEmpty(reference) ? control :
+            GetCtrJObject(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(filePath))!, reference));
+    }
 
-        if (_cache.TryGetValue(filePath, out var cacheItem))
+    private static JObject ReadControlFile(string filePath, bool refresh)
+    {
+        lock (_cacheLock)
         {
-            if (cacheItem.LastWriteTimeUtc == lastWriteTimeUtc)
+            var modified = File.GetLastWriteTimeUtc(filePath);
+            if (!refresh && _cache.TryGetValue(filePath, out var cached) && cached.LastWriteTimeUtc == modified)
+                return cached.Control;
+            var control = JObject.Parse(File.ReadAllText(filePath));
+            _cache[filePath] = new CacheItem(modified, control);
+            return control;
+        }
+    }
+
+    public static string getMergePathingJson(string? pathingPath) => getMergePathingJson(pathingPath, strict: false);
+
+    internal static string getMergePathingJson(string? pathingPath, bool strict)
+    {
+        if (pathingPath is null) return string.Empty;
+        var json = File.ReadAllText(pathingPath);
+        try
+        {
+            var controlPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(pathingPath))!, ControlFileName);
+            if (!File.Exists(controlPath)) return json;
+
+            var control = GetCtrJObject(controlPath, refresh: strict);
+            if (control is null)
             {
-                // 文件未变更，直接返回缓存的 JObject
-                return GetRefFile(cacheItem.JObject,filePath);;
+                if (strict) throw new InvalidDataException("路线控制文件引用的文件不存在。");
+                return json;
             }
+            return MergeJson(control, JObject.Parse(json), Path.GetFileNameWithoutExtension(pathingPath));
         }
-        string jsonText = File.ReadAllText(filePath);
-        JObject jObject = JObject.Parse(jsonText);
-        _cache[filePath] = new CacheItem
+        catch (Exception ex) when (!strict)
         {
-            LastWriteTimeUtc = lastWriteTimeUtc,
-            JObject = jObject
-        };
-        
-        return GetRefFile(jObject,filePath);
-    }
-
-    public static JObject? GetRefFile(JObject jObject, string filePath)
-    {
-        string refValue = jObject["ref"]?.ToString() ?? string.Empty;
-        if (refValue!=string.Empty)
-        {
-            string newfile=Path.Combine(Path.GetDirectoryName(filePath),refValue);
-            return GetCtrJObject(newfile);
+            TaskControl.Logger.LogError($"加载追踪控制文件或合并异常，请检查{pathingPath} 所在目录：{ex.Message}");
+            return json;
         }
-        //TaskControl.Logger.LogInformation($"路径追踪匹配控制文件：{filePath}");
-        return jObject;
     }
-
-    public static string getMergePathingJson(string? pathingPath)
-     {
-         if (pathingPath == null)
-         {
-             return "";
-         }
-
-         var json = File.ReadAllText(pathingPath);
-         try
-         {
-             string dirpath = Path.GetDirectoryName(pathingPath);
-             //第一级别肯定是文件
-             string  ctrFileName = Path.Combine(dirpath, ControlFileName);
-             if (!File.Exists(ctrFileName))
-             {
-                 return json;
-             }
-
-             var controlObj = GetCtrJObject(ctrFileName);
-             if (controlObj == null)
-             {
-                 return json;
-             }
-             return MergeJson(controlObj,JObject.Parse(json),Path.GetFileNameWithoutExtension(pathingPath));
-         }
-         catch (Exception e)
-         {
-             TaskControl.Logger.LogError($"加载追踪控制文件或合并异常，请检查{pathingPath} 所在目录：{e.Message}");
-         }
-         
-         return json;
-     }
     public static string MergeJson( string controlJson,string originalJson, string name)
     {
 

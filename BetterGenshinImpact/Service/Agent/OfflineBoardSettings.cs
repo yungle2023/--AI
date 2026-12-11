@@ -17,6 +17,14 @@ public sealed class OfflineBoardSettings
 
     internal static OfflineBoardSettings Load(string? json) => json is null ? new() : Parse(json);
 
+    internal static OfflineBoardSettings FromDefaults(OneDragonFlowConfig? template, AllConfig? defaults) =>
+        new()
+        {
+            OneDragon = template ?? new(),
+            AutoDomainConfig = defaults?.AutoDomainConfig ?? new(),
+            AutoArtifactSalvageConfig = defaults?.AutoArtifactSalvageConfig ?? new()
+        };
+
     internal static OfflineBoardSettings Parse(string json)
     {
         var settings = JsonConvert.DeserializeObject<OfflineBoardSettings>(json);

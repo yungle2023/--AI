@@ -41,7 +41,7 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 2. 新增 `agent.*` 操作或在响应 DTO 中新增可选字段，**不升** `apiVersion`；
 3. 修改或移除既有字段语义、改变既有操作契约时，才递增 `apiVersion`。
 
-### 已实现操作（17 项 IPC 操作 / 19 项 MCP 工具）
+### 已实现操作（19 项 IPC 操作 / 21 项 MCP 工具）
 - `agent.hello`：返回渠道标识、安装目录、用户目录、产品版本、PID、Session、管道名、启动时间、`apiVersion`、`ready`、`busy`、`agentEnabled`、`allowWrite`、`allowExecute`、`configRevision` 及支持的操作列表（MCP 工具：`get_instance`）。
 - `agent.capabilities`：动态从程序集 `ISoloTask`、`ITaskTrigger` 与 `AllConfig` 配置节生成能力清单，并标注当前允许投递的白名单独立任务（`runnable=true` / `runnableTasks`，MCP 工具：`list_capabilities`）。
 - `agent.getSetting` / `agent.setSetting`：分别通过 MCP 工具 `get_setting` 和 `set_setting` 提供白名单可逆设置读写（受 `AllowWrite` 控制）。
@@ -49,6 +49,7 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - `agent.listPlanTemplates` / `agent.getPlan` / `agent.importPlan` / `agent.savePlan` / `agent.preflightPlan` / `agent.submitPlan` / `agent.listRuns`：分别通过 MCP 工具 `list_plan_templates`、`get_plan`、`import_plan`、`save_plan`、`preflight_plan`、`submit_plan` 和 `list_runs` 提供目标看板账号计划的目录发现、读写导入、离线预检、版本绑定投递与按 `planId` 查询运行历史（写入受 `AllowWrite` 控制，投递受 `AllowExecute` 控制）。
 - `agent.verifyAccount` / `agent.switchAccount`：通过 MCP 工具 `verify_account` 和 `switch_account` 投递账号操作，均受 `AllowExecute` 控制，沿用全局任务槽位与独立运行记录。
 - `agent.submitPlanBatch`：通过 `submit_plan_batch` 提交多账号串行计划，使用一个全局任务槽位，分账号持久化计划结果。
+- `agent.listLocalAssets` / `agent.createScriptGroup` 对应 `list_local_assets` 和 `create_script_group`，用于发现本机资产和创建可供看板引用的配置组。创建受 `AllowWrite` 控制。
 
 ## 4. `configRevision` 语义
 
@@ -69,7 +70,7 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 
 ## 4A 计划入口
 
-`list_plan_templates` 返回 `{accounts: string[], templates: string[], entries: {driverType, entryRef, displayName, requiresTemplate}[]}`。本体维护唯一入口目录。配置组条目使用 `script_group`、不含扩展名的配置组文件名、`requiresTemplate=false`。含启用 Shell 项目的配置组不会列入计划目录。内置项的驱动为 `one_dragon_builtin`。
+`list_plan_templates` 返回 `accounts`、`templates` 和 `entries`。目录项包含 `driverType`、`entryRef`、`displayName`、`requiresTemplate`，支持结构化参数的入口还包含 `parameterSchema`。本体维护唯一入口目录。配置组条目使用 `script_group`、不含扩展名的配置组文件名、`requiresTemplate=false`。含启用 Shell 项目的配置组不会列入计划目录。内置项的驱动为 `one_dragon_builtin`。
 
 | 导入名称 | `entryRef` | `requiresTemplate` |
 | --- | --- | --- |
@@ -84,7 +85,7 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 
 `list_plan_templates.entries[]` 以 `(driverType, entryRef)` 标识计划步骤。`list_capabilities.runnableTasks` 提供给 `submit_run` 的独立任务 `taskId`。例如，`(one_dragon_builtin, auto_domain)` 交给计划接口，独立任务 `auto_domain` 交给 `submit_run`。两个发现工具的描述分别注明用途，桥接按调用方选择的接口转发。
 
-`import_plan` 同时支持旧名称键和新 ID 三表格式，保持源顺序、启停和重复名称的独立步骤。表间不一致影响完整还原时返回 `invalid_plan_template`，附问题键并保持原计划。导入响应附 `warnings` 字符串数组，源 `NextTaskId` 非空时包含 `template_resume_ignored`。新计划从首个启用步骤开始。`save_plan` 遇到任一步骤带 `Parameters` 字段时返回 `parameters_not_supported`，不产生新修订。
+`import_plan` 同时支持旧名称键和新 ID 三表格式，保持源顺序、启停和重复名称的独立步骤。表间不一致影响完整还原时返回 `invalid_plan_template`，附问题键并保持原计划。导入响应附 `warnings` 字符串数组，源 `NextTaskId` 非空时包含 `template_resume_ignored`。新计划从首个启用步骤开始。
 
 `list_runs(planId, limit)` 只读查本实例计划运行，默认 10 条，最多 50 条。返回 `runs` 数组，每项含 `runId`、`planId`、`planRevision`、`createdAt`、`state`。4A 的 `AllowExecute` 同时管旧 `submit_run` 与新 `submit_plan`，启动被拒返回 `agent_execute_denied`。`Enabled` 打开时仍可按运行号停止。总开关关闭后远程查停返回 `agent_disabled_by_user`，已有运行继续，本机看板可停。
 
@@ -94,7 +95,32 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - `submit_plan(uid, day?, expectedPlanRevision, clientRequestId?)` 返回运行报告。重试键与运行种类、任务标识和计划 ID 绑定。运行记录含提交时版本、分步状态及输入摘要。从非零起点启动的计划运行在全步骤成功（`succeeded`）完成后自动清空当日计划的 `OfflineNextStepId`（失败或取消则保留以便续跑）。配置组遵循组内项目启停和跳过规则，按 UID 查询已完成记录。起点之前的启用步骤记为 `skipped_before_start`，按规则未运行的步骤记为 `skipped`，部分项目跳过时记录执行次数与跳过次数。脚本异常和空配置组保留失败原因。外部优先配置组和自动重启宿主仅用于原调度入口。
 
 本机快捷方式和旧脚本仍可用 `startOneDragon [配置名]`，它使用原一条龙的配置及执行器。要从命令行或 AI 执行看板保存的安排，请提交该账号与日期的 `submit_plan`。
+
 - `AllowWrite` 管理外部设置写入、计划导入和计划保存。关闭时写入返回 `agent_write_denied`。本机看板直接读取和操作进程内服务。
+
+### Step 4.5 内置步骤参数
+
+合成树脂、自动秘境、自动首领讨伐、自动地脉花、领取每日奖励和领取尘歌壶奖励提供 `parameters`。看板编辑、计划接口和执行器共用每一步的已保存设置。
+
+- `list_plan_templates.entries[].parameterSchema` 按字段名提供类型、取值范围和枚举值。比如 `craft_resin` 接受 `{"craftingBenchCountry":"璃月","minResinToKeep":35}`。尘歌壶的 `secretTreasureObjects` 是由日期和商品组成的字符串数组，空数组表示不购买。首领的树脂补充开关要求开启指定次数，关闭指定次数时按原生规则清空两个补充开关。
+- 通过 `get_plan` 读取 `steps[].parameters`，再用 `save_plan` 提交有序步骤。每个 `parameters` 对象只需包含要改的字段。省略对象、传空对象或回存原值均保留设置。旧模板仍可回读，实际改动后只为该步骤保存快照。找不到可读取的旧设置时，计划仍可查看，步骤的结构化参数省略。
+- 不支持的入口传参返回 `parameters_not_supported`，参数容器类型错误返回 `invalid_step_parameters`。未知字段返回 `unknown_step_parameter`，字段值错误返回 `invalid_step_parameter`。任一步骤检查失败时，原计划及修订号保留。首领已完成次数由运行记录维护。
+- 秘境、首领、队伍和战斗策略名称在写入时按字符串保存。用于执行的有效字段及引用由深度静态预检核对。
+
+### Step 4.5 深度静态预检
+
+- `preflight_plan` 使用当前服务器时区的 04:00 游戏日边界，返回 `gameDay`。请求中的 `day` 选择要检查的计划记录。所选日期与当前游戏日不同时，`plan_day_differs` 提示实际使用的星期排期。应用与 MCP 使用相同的检查规则，只处理已启用且位于执行起点及其后的步骤。
+- 预检核对生效的秘境、首领、队伍匹配表达式、TXT 或 JSON 战斗策略，以及配置组引用。它检查 JS 清单声明、版本要求、入口和图片文件头，也读取路线控制文件合并后的点位及键鼠事件。地脉花当天未安排和首领累计次数已达上限时会提示运行跳过。在游戏内确认队伍是否匹配，仍依赖执行时的识别。
+- `issues[]` 含 `severity`、`code`、`message`，有对应输入时还含 `stepId`、`displayName`、`parameter` 或 `assetRef`。静态错误返回 `plan_preflight_failed`，提交单计划及批次前会重新校验。出现无法加载的模板、配置组或主入口时，保留原有错误码及可用的步骤和路径信息。
+- `canSubmit` 反映静态检查与外部启动权限。窗口可用时 `window` 返回客户区尺寸和 `dpiScale`，最小化、分辨率异常等状态会给出提示。游戏关闭时窗口状态为 `not_available`，仍可检查静态输入。静态检查通过后，实际运行仍核验游戏窗口与账号。
+- 含战斗点位的路线会核对配置组生效的战斗策略。按游戏内队伍匹配时，`route_strategy_dynamic` 表示需在运行时确认。地脉花旧版花种会转换为当前名称，无法识别的生效花种会阻止提交。
+
+### Step 4.5 本机资产与配置组
+
+- `list_local_assets(kind, query?, offset?, limit?)` 按 `route`、`js` 或 `strategy` 查询当前安装的用户目录。搜索匹配相对引用或显示名称，结果按引用排序。每页默认 50 项，最多 100 项，有下一页时返回 `nextOffset`。
+- 路线的 `assetRef` 是相对于 `User/AutoPathing` 的 JSON 路径，JS 脚本引用是 `User/JsScript` 下的项目文件夹名，战斗策略引用是相对于 `User/AutoFight` 的无扩展名路径。同名策略按原生规则优先使用 JSON。
+- `create_script_group(name, projects, strategyRef?)` 接收 1 至 100 个有序项目。每项包含 `kind`（`route` 或 `js`）、`assetRef` 和可选的 `repeatCount`（默认 1）。可选的 `strategyRef` 写入该组原生的地图追踪战斗设置。
+- 通过静态预检后，配置组才保存到 `User/ScriptGroup`，已打开的调度器同步加入新组。同名返回 `script_group_exists`。若创建请求超时，用 `list_plan_templates` 查询该组是否已保存。创建完成后可在调度器中编辑，也可用返回的 `entry` 通过独立的 `save_plan` 加入指定账号计划。
 
 ## 单账号核验与切换
 

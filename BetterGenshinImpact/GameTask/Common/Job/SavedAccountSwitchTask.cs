@@ -37,9 +37,18 @@ internal sealed class SavedAccountSwitchTask(string runId, string targetUid)
 
         Guard(ct);
         InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+        var menuWait = Stopwatch.StartNew();
+        var retriedMenu = false;
         await WaitForScreenAsync("paimon-menu", screen =>
         {
-            if (!screen.Rows.Any(row => row.Text == "冒险等阶") ||
+            var isMenu = screen.Rows.Any(row => row.Text == "冒险等阶");
+            if (!isMenu && !retriedMenu && menuWait.Elapsed >= TimeSpan.FromSeconds(4) && Bv.IsInMainUi(screen.Page))
+            {
+                Guard(ct);
+                retriedMenu = true;
+                InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+            }
+            if (!isMenu ||
                 !screen.Rows.Any(row => row.Text == currentUid || row.Text == "UID" + currentUid || row.Text == "UID:" + currentUid
                     || row.Text == "UID：" + currentUid)) return false;
             ClickAt(screen, 48, 1030, ct);

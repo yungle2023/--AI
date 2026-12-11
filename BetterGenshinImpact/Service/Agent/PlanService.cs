@@ -19,6 +19,9 @@ internal sealed class PlanException(string code, string message, object? details
     public object? Details { get; } = details;
 }
 
+internal sealed record PlanRevisionConflict(AgentAccountPlan? CurrentPlan, long CurrentPlanRevision);
+internal sealed record BatchPlanError(string Uid, object? Details);
+
 public sealed partial class PlanService
 {
     internal const string Builtin = "one_dragon_builtin";
@@ -284,12 +287,13 @@ public sealed partial class PlanService
     {
         if ((plan?.PlanRevision ?? 0) != expected)
             throw new PlanException("plan_revision_conflict", "计划已更新，请刷新核对。",
-                new { currentPlan = plan, currentPlanRevision = plan?.PlanRevision ?? 0 });
+                new PlanRevisionConflict(plan, plan?.PlanRevision ?? 0));
     }
 
     internal AgentAccountPlan Save(string uid, string? day, long expected, AgentPlanStep[] steps, string updatedBy,
         string? template = null, string? offlineConfigurationId = null, string? offlineNextStepId = null,
-        string? accountNote = null, bool preserveBoardSettings = false, AllConfig? defaults = null)
+        string? accountNote = null, bool preserveBoardSettings = false, AllConfig? defaults = null,
+        IReadOnlyDictionary<string, JObject>? parameterPatches = null)
     {
         AgentAccountPlan saved;
         bool registered;
@@ -327,12 +331,21 @@ public sealed partial class PlanService
                         s = s with { OfflineSettingsJson = initialJson };
                 }
 
-                var updated = s with
+                // Each new step inherits the batch's original settings, even if another step has a patch.
+                synthesized.Add(s);
+                if (parameterPatches?.TryGetValue(s.StepId, out var patch) == true && patch.HasValues)
+                {
+                    var json = s.OfflineSettingsJson ?? InitialStepSettingsJson(template, defaults)
+                        ?? throw new PlanException("template_not_found", $"找不到模板「{template}」。");
+                    var settings = OfflineBoardSettings.Parse(json);
+                    if (PlanStepParameters.Apply(s, settings, patch))
+                        s = s with { OfflineSettingsJson = settings.Serialize() };
+                }
+
+                return s with
                 {
                     ParameterSource = DescribeStepParameterSource(s.DriverType, s.EntryRef, template, s.OfflineSettingsJson)
                 };
-                synthesized.Add(updated);
-                return updated;
             }).ToArray();
             var nextStepId = ValidOfflineStart(steps, preserveBoardSettings ? old?.OfflineNextStepId : offlineNextStepId);
             changed = old is null || old.TemplateName != template || old.OfflineConfigurationId != configurationId ||
@@ -383,24 +396,22 @@ public sealed partial class PlanService
             return cloned.Serialize();
         }
 
-        OneDragonFlowConfig? legacyConfig = null;
-        if (templateName is not null)
-        {
-            legacyConfig = ReadTemplateForEditor(templateName);
-            if (legacyConfig is null) return null;
-            legacyConfig.TaskDefinitions = new();
-            legacyConfig.TaskEnabledList = new();
-            legacyConfig.TaskOrder = [];
-            legacyConfig.NextTaskId = string.Empty;
-            legacyConfig.AutoBossCompletedRunCount = 0;
-        }
+        return InitialStepSettingsJson(templateName, defaults, resetBossProgress: true);
+    }
 
-        return new OfflineBoardSettings
+    private string? InitialStepSettingsJson(string? template, AllConfig? defaults, bool resetBossProgress = false)
+    {
+        var legacy = ReadTemplateForEditor(template);
+        if (template is not null && legacy is null) return null;
+        if (legacy is not null)
         {
-            OneDragon = legacyConfig ?? new(),
-            AutoDomainConfig = defaults?.AutoDomainConfig ?? new(),
-            AutoArtifactSalvageConfig = defaults?.AutoArtifactSalvageConfig ?? new()
-        }.Serialize();
+            legacy.TaskDefinitions = new();
+            legacy.TaskEnabledList = new();
+            legacy.TaskOrder = [];
+            legacy.NextTaskId = string.Empty;
+            if (resetBossProgress) legacy.AutoBossCompletedRunCount = 0;
+        }
+        return OfflineBoardSettings.FromDefaults(legacy, defaults).Serialize();
     }
 
     internal AgentImportResult Import(string uid, string? day, string template, long expected, AllConfig? defaults = null)
@@ -446,12 +457,7 @@ public sealed partial class PlanService
             source.TaskOrder = [];
             source.NextTaskId = string.Empty;
             source.AutoBossCompletedRunCount = 0;
-            var snapshot = new OfflineBoardSettings
-            {
-                OneDragon = source,
-                AutoDomainConfig = defaults?.AutoDomainConfig ?? new(),
-                AutoArtifactSalvageConfig = defaults?.AutoArtifactSalvageConfig ?? new()
-            }.Serialize();
+            var snapshot = OfflineBoardSettings.FromDefaults(source, defaults).Serialize();
             steps = steps.Select(step => step.DriverType == Builtin && OfflineBoardSettings.HasEditor(step.EntryRef)
                 ? step with { OfflineSettingsJson = snapshot } : step).ToList();
             var plan = Save(uid, date, expected, steps.ToArray(), "template_import", template);

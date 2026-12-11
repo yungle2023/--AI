@@ -1,7 +1,5 @@
-﻿using Microsoft.Extensions.Logging;
-using System;
+﻿using System;
 using System.Collections.Generic;
-using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
 namespace BetterGenshinImpact.GameTask.AutoFight.Script;
 
@@ -91,7 +89,6 @@ public class Method
             }
         }
 
-        Logger.LogError($"战斗策略脚本中出现未知的方法：{method}");
         throw new ArgumentException($"战斗策略脚本中出现未知的方法：{method}");
     }
 }

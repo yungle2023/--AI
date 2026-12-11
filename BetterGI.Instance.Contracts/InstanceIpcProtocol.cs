@@ -115,6 +115,7 @@ public static class InstanceIpcProtocol
     public static JsonSerializerSettings SerializerSettings { get; } = new()
     {
         ContractResolver = new CamelCasePropertyNamesContractResolver(),
+        DateParseHandling = DateParseHandling.None,
         NullValueHandling = NullValueHandling.Ignore
     };
 
