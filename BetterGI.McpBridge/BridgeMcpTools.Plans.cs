@@ -85,9 +85,11 @@ public sealed partial class BridgeMcpTools
         SendPlanAsync(AgentOperations.SwitchAccount, new { uid, clientRequestId }, ct);
 
     [McpServerTool(Name = "preflight_plan", ReadOnly = true)]
-    [Description("核对已保存计划在当前游戏日的有效任务、策略与脚本资产，返回问题所在步骤和字段。游戏窗口可用时报告尺寸与 DPI。")]
-    public Task<string> PreflightPlanAsync(string uid, string? day = null, bool switchAccount = false, CancellationToken ct = default) =>
-        SendPlanAsync(AgentOperations.PreflightPlan, new { uid, day, switchAccount }, ct);
+    [Description("核对已保存计划在当前游戏日（或指定 usePlanDay=true 时按计划日期）的有效任务、策略与脚本资产，返回问题所在步骤和字段。游戏窗口可用时报告尺寸与 DPI。")]
+    public Task<string> PreflightPlanAsync(string uid, string? day = null, bool switchAccount = false,
+        [Description("为 true 时按所选计划日期（day）校验星期排期；默认按当前服务器游戏日校验能否立即提交。")]
+        bool usePlanDay = false, CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.PreflightPlan, new { uid, day, switchAccount, usePlanDay }, ct);
 
     [McpServerTool(Name = "submit_plan")]
     [Description("提交指定版本的已保存账号计划，返回运行号。后续通过 get_run 和 stop_run 查询或停止。")]

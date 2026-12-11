@@ -55,4 +55,4 @@ __pycache__/
 
 # Claude
 .claude/*
-/.local/
+.local/

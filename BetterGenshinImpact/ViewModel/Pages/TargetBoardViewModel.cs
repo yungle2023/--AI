@@ -488,10 +488,11 @@ public partial class TargetBoardViewModel : ViewModel
     private void Preflight() => Guard(() =>
     {
         if (OfflinePreview || _config is null || !RequireSaved()) return;
-        var check = _plans.Inspect(SelectedUid!, Day, _config.CaptureFrozenConfig().Config, SwitchAccountBeforeRun);
+        var check = _plans.Inspect(SelectedUid!, Day, _config.CaptureFrozenConfig().Config, SwitchAccountBeforeRun, usePlanDay: true);
         var input = check.Input;
-        var state = check.CanSubmit ? "预检通过" : "预检未通过";
-        var summary = $"v{input.Plan.PlanRevision} {state} · 游戏日 {check.GameDay} · {input.Plan.Steps.Skip(input.StartIndex).Count(s => s.Enabled)} 个待检查步骤";
+        var state = !check.HasErrors ? "预检通过" : "预检未通过";
+        var dayLabel = check.ScheduleDay == check.GameDay ? $"游戏日 {check.GameDay}" : $"计划日 {check.ScheduleDay}（当前游戏日 {check.GameDay}）";
+        var summary = $"v{input.Plan.PlanRevision} {state} · {dayLabel} · {input.Plan.Steps.Skip(input.StartIndex).Count(s => s.Enabled)} 个待检查步骤";
         var preview = check.Issues.OrderBy(issue => issue.Severity == "error" ? 0 : 1)
             .Take(4).Select(issue => issue.Describe());
         var details = check.Window.State switch

@@ -59,8 +59,7 @@ public partial class ScriptGroup : ObservableObject
         var fullPath = Path.GetFullPath(filePath);
         var directory = Path.GetDirectoryName(fullPath)
                         ?? throw new ArgumentException("配置组文件路径无效", nameof(filePath));
-        if (!Directory.Exists(directory))
-            AgentStartupAuthorization.PreserveProtectedParentOwnership(Directory.CreateDirectory(directory));
+        AgentStartupAuthorization.CreateDirectoryPreservingProtectedOwnership(directory);
 
         var tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
         try

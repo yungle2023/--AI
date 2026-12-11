@@ -197,6 +197,24 @@ public sealed class AgentColdStartTests
         }
     }
 
+    [Fact]
+    public void CreateDirectoryPreservingProtectedOwnershipCreatesNestedSubdirectories()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"bgi-dir-test-{Guid.NewGuid():N}");
+        var nested = Path.Combine(tempRoot, "User", "Plans", "123456789");
+        try
+        {
+            var created = AgentStartupAuthorization.CreateDirectoryPreservingProtectedOwnership(nested);
+            Assert.True(created.Exists);
+            Assert.True(Directory.Exists(Path.Combine(tempRoot, "User", "Plans")));
+            Assert.Equal(created.FullName, AgentStartupAuthorization.CreateDirectoryPreservingProtectedOwnership(nested).FullName);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     private static AgentInstanceStatusReport Running(bool ready = true, string root = InstallRoot,
         bool agentEnabled = true, bool allowExecute = true) => new()
     {

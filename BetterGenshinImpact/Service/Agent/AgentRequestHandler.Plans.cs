@@ -179,7 +179,8 @@ internal sealed partial class AgentRequestHandler
                 }
                 if (operation == AgentOperations.PreflightPlan)
                 {
-                    var check = _plans.Inspect(uid, day, defaults.Value ?? new AllConfig(), ReadFlag("switchAccount"));
+                    var usePlanDay = ReadFlag("usePlanDay");
+                    var check = _plans.Inspect(uid, day, defaults.Value ?? new AllConfig(), ReadFlag("switchAccount"), usePlanDay);
                     var input = check.Input;
                     var report = new
                     {
@@ -193,10 +194,11 @@ internal sealed partial class AgentRequestHandler
                         AllowExecute,
                         CanSubmit = check.CanSubmit && AllowExecute,
                         check.GameDay,
+                        check.ScheduleDay,
                         check.Window,
                         check.Issues
                     };
-                    return check.CanSubmit ? InstanceIpcEnvelope.Response(request, report) :
+                    return !check.HasErrors ? InstanceIpcEnvelope.Response(request, report) :
                         InstanceIpcEnvelope.Failure(request, "plan_preflight_failed",
                             check.Issues.First(issue => issue.Severity == "error").Describe(), report);
                 }

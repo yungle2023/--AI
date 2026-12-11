@@ -287,8 +287,47 @@ public sealed class AgentPlanTests : IDisposable
         _clock.Now = _clock.Now.AddMinutes(1);
         var tuesday = _plans.Inspect(Uid, Today, config);
         Assert.Equal("2026-12-08", tuesday.GameDay);
+        Assert.Equal("2026-12-08", tuesday.ScheduleDay);
         Assert.Contains(tuesday.Issues, issue => issue.Code == "domain_required" && issue.Parameter == "domainName");
         Assert.DoesNotContain(tuesday.Issues, issue => issue.Code is "invalid_party_pattern" or "ley_line_not_scheduled");
+    }
+
+    [Fact]
+    public void PreflightUsePlanDayValidatesTargetDayScheduleAndSeparatesTodayReadiness()
+    {
+        // Saturday 2026-12-12 planning ahead for Monday 2026-12-14
+        _clock.Now = new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.FromHours(8));
+        Asset("AutoFight/valid.txt", "娜维娅 e");
+        var settings = new OfflineBoardSettings();
+        settings.OneDragon.WeeklyDomainEnabled = true;
+        settings.OneDragon.MondayDomainName = "仲夏庭园";
+        _plans.Save(Uid, "2026-12-14", 0, [new("domain", PlanService.Builtin, "auto_domain", "秘境", true,
+            OfflineSettingsJson: settings.Serialize())], "user");
+        var config = new AllConfig { AutoFightConfig = { StrategyName = "valid" } };
+
+        var defaultCheck = _plans.Inspect(Uid, "2026-12-14", config);
+        Assert.Equal("2026-12-12", defaultCheck.GameDay);
+        Assert.Equal("2026-12-12", defaultCheck.ScheduleDay);
+        Assert.True(defaultCheck.HasErrors);
+        Assert.False(defaultCheck.CanSubmit);
+        Assert.Contains(defaultCheck.Issues, issue => issue.Code == "domain_required");
+
+        var futureCheck = _plans.Inspect(Uid, "2026-12-14", config, usePlanDay: true);
+        Assert.Equal("2026-12-12", futureCheck.GameDay);
+        Assert.Equal("2026-12-14", futureCheck.ScheduleDay);
+        Assert.False(futureCheck.HasErrors);
+        Assert.False(futureCheck.CanSubmitToday);
+        Assert.False(futureCheck.CanSubmit);
+        Assert.Contains(futureCheck.Issues, issue => issue.Code == "plan_day_differs" && issue.Severity == "warning");
+
+        settings.OneDragon.DomainName = "仲夏庭园";
+        settings.OneDragon.MondayPartyName = "[";
+        _plans.Save(Uid, "2026-12-14", 1, [new("domain", PlanService.Builtin, "auto_domain", "秘境", true,
+            OfflineSettingsJson: settings.Serialize())], "user");
+        var brokenMonday = _plans.Inspect(Uid, "2026-12-14", config, usePlanDay: true);
+        Assert.True(brokenMonday.HasErrors);
+        Assert.False(brokenMonday.CanSubmit);
+        Assert.Contains(brokenMonday.Issues, issue => issue.Code == "invalid_party_pattern" && issue.Parameter == "mondayPartyName");
     }
 
     [Fact]

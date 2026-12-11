@@ -30,24 +30,43 @@ internal sealed record PlanPreflightIssue(string Severity, string Code, string M
 
 internal sealed record PlanWindowCheck(string State, int? Width = null, int? Height = null, float? DpiScale = null);
 
-internal sealed record PlanPreflight(FrozenPlan Input, string GameDay, PlanWindowCheck Window, PlanPreflightIssue[] Issues)
+internal sealed record PlanPreflight(FrozenPlan Input, string GameDay, string ScheduleDay,
+    PlanWindowCheck Window, PlanPreflightIssue[] Issues, bool CanSubmitToday = true)
 {
-    public bool CanSubmit => !Issues.Any(issue => issue.Severity == "error");
+    public bool HasErrors => Issues.Any(issue => issue.Severity == "error");
+    public bool CanSubmit => !HasErrors && CanSubmitToday;
 }
 
 public sealed partial class PlanService
 {
-    internal PlanPreflight Inspect(string uid, string? day, AllConfig config, bool switchAccount = false)
+    internal PlanPreflight Inspect(string uid, string? day, AllConfig config, bool switchAccount = false, bool usePlanDay = false)
     {
         var input = Preflight(uid, day, switchAccount);
-        var gameDay = CurrentGameDay();
-        var issues = ValidateInputs(input, config, gameDay);
-        var date = gameDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        if (input.Plan.Day != date)
-            issues.Add(new("warning", "plan_day_differs", $"所选计划日期为 {input.Plan.Day}，本次预检按当前游戏日 {date} 的星期排期检查。"));
+        var currentGameDay = CurrentGameDay();
+        var currentDate = currentGameDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var planDay = DateOnly.ParseExact(input.Plan.Day, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var scheduleDay = usePlanDay ? planDay : currentGameDay;
+        var scheduleDate = scheduleDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var issues = ValidateInputs(input, config, scheduleDay);
+        var canSubmitToday = true;
+        if (input.Plan.Day != currentDate)
+        {
+            if (!usePlanDay)
+            {
+                issues.Add(new("warning", "plan_day_differs", $"所选计划日期为 {input.Plan.Day}，本次预检按当前游戏日 {currentDate} 的星期排期检查。"));
+            }
+            else
+            {
+                var todayFirstError = ValidateInputs(input, config, currentGameDay).FirstOrDefault(i => i.Severity == "error");
+                canSubmitToday = todayFirstError is null;
+                issues.Add(new("warning", "plan_day_differs", todayFirstError is null
+                    ? $"所选计划日期为 {input.Plan.Day}（已按该日期星期排期检查）；当前游戏日为 {currentDate}，若今日直接提交将按今日排期运行。"
+                    : $"所选计划日期为 {input.Plan.Day}（已按该日期星期排期检查）；当前游戏日 {currentDate} 排期未就绪（{todayFirstError.Describe()}），今日不可直接提交。"));
+            }
+        }
         var window = ReadPlanWindow();
         if (CheckPlanWindow(window, switchAccount) is { } warning) issues.Add(warning);
-        return new(input, date, window, issues.ToArray());
+        return new(input, currentDate, scheduleDate, window, issues.ToArray(), canSubmitToday);
     }
 
     private DateOnly CurrentGameDay() => DateOnly.FromDateTime(_clock.GetServerTimeNow().AddHours(-4).DateTime);

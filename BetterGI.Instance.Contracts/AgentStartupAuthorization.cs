@@ -653,6 +653,30 @@ internal static class AgentStartupAuthorization
             (((int)rule.FileSystemRights & GenericWriteOrAll) != 0 || (rule.FileSystemRights & ChangeRights) != 0) &&
             !IsTrusted((SecurityIdentifier)rule.IdentityReference));
 
+    internal static DirectoryInfo CreateDirectoryPreservingProtectedOwnership(string directoryPath)
+    {
+        var normalized = NormalizeDirectory(directoryPath);
+        var current = new DirectoryInfo(normalized);
+        if (current.Exists) return current;
+
+        var pending = new Stack<DirectoryInfo>();
+        for (var cursor = current; cursor is not null && !cursor.Exists; cursor = cursor.Parent)
+        {
+            pending.Push(cursor);
+        }
+
+        while (pending.Count > 0)
+        {
+            var next = pending.Pop();
+            next.Create();
+            next.Refresh();
+            PreserveProtectedParentOwnership(next);
+        }
+
+        current.Refresh();
+        return current;
+    }
+
     internal static void PreserveProtectedParentOwnership(FileSystemInfo entry)
     {
         var parent = entry is DirectoryInfo dir ? dir.Parent : ((FileInfo)entry).Directory;

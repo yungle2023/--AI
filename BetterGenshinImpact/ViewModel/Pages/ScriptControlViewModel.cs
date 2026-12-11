@@ -77,19 +77,27 @@ public partial class ScriptControlViewModel : ViewModel
     }
 
     private bool _readingScriptGroups;
+    private bool _scriptGroupsLoaded;
 
     public ScriptControlViewModel(ISnackbarService snackbarService, IScriptService scriptService, PlanService plans)
     {
         _snackbarService = snackbarService;
         _scriptService = scriptService;
         ScriptGroups.CollectionChanged += ScriptGroupsCollectionChanged;
-        plans.ScriptGroupCreated += group => Application.Current?.Dispatcher.BeginInvoke(() =>
+        plans.ScriptGroupCreated += group => Application.Current?.Dispatcher.BeginInvoke(() => OnExternalScriptGroupCreated(group));
+    }
+
+    internal void OnExternalScriptGroupCreated(ScriptGroup group)
+    {
+        if (!_scriptGroupsLoaded)
         {
-            if (ScriptGroups.Any(item => string.Equals(item.Name, group.Name, StringComparison.OrdinalIgnoreCase))) return;
-            _readingScriptGroups = true;
-            try { ScriptGroups.Add(group); }
-            finally { _readingScriptGroups = false; }
-        });
+            ReadScriptGroup();
+            return;
+        }
+        if (ScriptGroups.Any(item => string.Equals(item.Name, group.Name, StringComparison.OrdinalIgnoreCase))) return;
+        _readingScriptGroups = true;
+        try { ScriptGroups.Add(group); }
+        finally { _readingScriptGroups = false; }
     }
 
     private bool ScriptGroupExists(string name) =>
@@ -1995,6 +2003,7 @@ public partial class ScriptControlViewModel : ViewModel
             {
                 ScriptGroups.Add(group);
             }
+            _scriptGroupsLoaded = true;
         }
         catch (Exception e)
         {
@@ -2291,7 +2300,7 @@ public partial class ScriptControlViewModel : ViewModel
 
         if (taskProgress != null)
         {
-            if (ScriptGroups.Count == 0)
+            if (!_scriptGroupsLoaded)
             {
                 ReadScriptGroup();
             }
@@ -2325,7 +2334,7 @@ public partial class ScriptControlViewModel : ViewModel
 
     public async Task OnStartMultiScriptTaskProgressAsync(params string[] names)
     {
-        if (ScriptGroups.Count == 0)
+        if (!_scriptGroupsLoaded)
         {
             ReadScriptGroup();
         }
@@ -2481,7 +2490,7 @@ public partial class ScriptControlViewModel : ViewModel
 
     public async Task OnStartMultiScriptGroupWithNamesAsync(params string[] names)
     {
-        if (ScriptGroups.Count == 0)
+        if (!_scriptGroupsLoaded)
         {
             ReadScriptGroup();
         }

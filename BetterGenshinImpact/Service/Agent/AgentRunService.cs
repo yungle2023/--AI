@@ -976,7 +976,7 @@ public sealed partial class AgentRunService
 
     internal static void WriteJsonAtomically(string destination, object value)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        AgentStartupAuthorization.CreateDirectoryPreservingProtectedOwnership(Path.GetDirectoryName(destination)!);
         var tempFile = $"{destination}.{Guid.NewGuid():N}.tmp";
         var json = JsonConvert.SerializeObject(value, PersistedJsonSettings);
         try
@@ -988,6 +988,7 @@ public sealed partial class AgentRunService
                 stream.Flush(flushToDisk: true);
             }
 
+            AgentStartupAuthorization.PreserveProtectedParentOwnership(new FileInfo(tempFile));
             for (var attempt = 1; ; attempt++)
             {
                 try

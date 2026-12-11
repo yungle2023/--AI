@@ -184,8 +184,21 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             Assert.True((bool)preflight["allowExecute"]!);
             Assert.True((bool)preflight["canSubmit"]!);
             Assert.Equal(plans.Day(null), (string?)preflight["gameDay"]);
+            Assert.Equal(plans.Day(null), (string?)preflight["scheduleDay"]);
             Assert.NotNull(preflight["window"]!["state"]);
             Assert.DoesNotContain(preflight["issues"]!, issue => (string?)issue["severity"] == "error");
+
+            var futureDay = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(3)).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            var futureSteps = new[] { new { driverType = PlanService.Builtin, entryRef = "claim_mail", displayName = "领取邮件", enabled = true } };
+            _config.AgentAccessConfig.AllowWrite = true;
+            Assert.True((bool)(await Call("save_plan", new { uid, day = futureDay, expectedPlanRevision = 0, steps = futureSteps }))["success"]!);
+            _config.AgentAccessConfig.AllowWrite = false;
+            var futurePreflight = await Call("preflight_plan", new { uid, day = futureDay, usePlanDay = true });
+            Assert.True((bool)futurePreflight["success"]!, futurePreflight.ToString());
+            Assert.Equal(plans.Day(null), (string?)futurePreflight["gameDay"]);
+            Assert.Equal(futureDay, (string?)futurePreflight["scheduleDay"]);
+            Assert.True((bool)futurePreflight["canSubmit"]!);
+            Assert.Contains(futurePreflight["issues"]!, issue => (string?)issue["code"] == "plan_day_differs");
             var submitted = await Call("submit_plan", new { uid, day, expectedPlanRevision = 1 });
             Assert.True((bool)submitted["success"]!);
             var runId = (string)submitted["run"]!["runId"]!;
