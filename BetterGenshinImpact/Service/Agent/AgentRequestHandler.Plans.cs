@@ -193,6 +193,8 @@ internal sealed partial class AgentRequestHandler
                         AllowWrite,
                         AllowExecute,
                         CanSubmit = check.CanSubmit && AllowExecute,
+                        SchedulePassed = !check.HasErrors,
+                        CanSubmitToday = check.CanSubmitToday && AllowExecute,
                         check.GameDay,
                         check.ScheduleDay,
                         check.Window,

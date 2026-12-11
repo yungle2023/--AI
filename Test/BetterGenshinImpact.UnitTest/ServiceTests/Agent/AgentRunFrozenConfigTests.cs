@@ -198,11 +198,16 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             Assert.Equal(plans.Day(null), (string?)futurePreflight["gameDay"]);
             Assert.Equal(futureDay, (string?)futurePreflight["scheduleDay"]);
             Assert.True((bool)futurePreflight["canSubmit"]!);
+            Assert.True((bool)futurePreflight["schedulePassed"]!);
+            Assert.True((bool)futurePreflight["canSubmitToday"]!);
             Assert.Contains(futurePreflight["issues"]!, issue => (string?)issue["code"] == "plan_day_differs");
             var submitted = await Call("submit_plan", new { uid, day, expectedPlanRevision = 1 });
             Assert.True((bool)submitted["success"]!);
             var runId = (string)submitted["run"]!["runId"]!;
             _config.AgentAccessConfig.AllowExecute = false;
+            var deniedPreflight = await Call("preflight_plan", new { uid, day = futureDay, usePlanDay = true });
+            Assert.True((bool)deniedPreflight["schedulePassed"]!);
+            Assert.False((bool)deniedPreflight["canSubmitToday"]!);
             var startApp = await Call("start_app", new { });
             Assert.True((bool)startApp["success"]!);
             Assert.Equal(AgentConnectionStates.Running, (string?)startApp["state"]);

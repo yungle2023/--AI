@@ -309,6 +309,7 @@ public sealed class AgentPlanTests : IDisposable
         Assert.Equal("2026-12-12", defaultCheck.GameDay);
         Assert.Equal("2026-12-12", defaultCheck.ScheduleDay);
         Assert.True(defaultCheck.HasErrors);
+        Assert.False(defaultCheck.CanSubmitToday);
         Assert.False(defaultCheck.CanSubmit);
         Assert.Contains(defaultCheck.Issues, issue => issue.Code == "domain_required");
 
@@ -326,6 +327,7 @@ public sealed class AgentPlanTests : IDisposable
             OfflineSettingsJson: settings.Serialize())], "user");
         var brokenMonday = _plans.Inspect(Uid, "2026-12-14", config, usePlanDay: true);
         Assert.True(brokenMonday.HasErrors);
+        Assert.True(brokenMonday.CanSubmitToday);
         Assert.False(brokenMonday.CanSubmit);
         Assert.Contains(brokenMonday.Issues, issue => issue.Code == "invalid_party_pattern" && issue.Parameter == "mondayPartyName");
     }

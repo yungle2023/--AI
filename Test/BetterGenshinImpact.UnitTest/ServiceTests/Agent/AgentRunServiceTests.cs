@@ -95,6 +95,48 @@ public class AgentRunServiceTests
     }
 
     [Fact]
+    public async Task AccountMainUiWaitsThroughLoadingAndClosesOnlyConfirmedMenus()
+    {
+        var sample = 0;
+        var closeSamples = new List<int>();
+        await AccountMainUi.WaitAsync(
+            () => sample switch
+            {
+                < 82 => AccountMainUi.Screen.Waiting,
+                < 86 => AccountMainUi.Screen.ClosableMenu,
+                86 => AccountMainUi.Screen.Waiting,
+                _ => AccountMainUi.Screen.MainUi
+            },
+            () => closeSamples.Add(sample),
+            (pause, _) =>
+            {
+                Assert.Equal(TimeSpan.FromMilliseconds(500), pause);
+                sample++;
+                return Task.CompletedTask;
+            },
+            CancellationToken.None);
+
+        Assert.Equal(87, sample);
+        Assert.Equal([82, 84], closeSamples);
+    }
+
+    [Fact]
+    public async Task AccountMainUiTimesOutWithoutInputAndHonorsCancellation()
+    {
+        var failure = await Assert.ThrowsAsync<AgentTaskFailureException>(() =>
+            AccountMainUi.WaitAsync(() => AccountMainUi.Screen.Waiting,
+                () => throw new InvalidOperationException("未知画面不得发送输入"),
+                (_, _) => Task.CompletedTask, CancellationToken.None, maxSamples: 3));
+        Assert.Equal("main_ui_timeout", failure.ErrorCode);
+
+        using var cts = new CancellationTokenSource();
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            AccountMainUi.WaitAsync(() => { cts.Cancel(); return AccountMainUi.Screen.ClosableMenu; },
+                () => throw new InvalidOperationException("取消后不得发送输入"),
+                (_, _) => Task.CompletedTask, cts.Token));
+    }
+
+    [Fact]
     public async Task SubmitGetAndCompleteRun_ShouldReflectBusyAndPersistSucceededSnapshot()
     {
         var tempRoot = CreateTempInstallRoot();

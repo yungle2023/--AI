@@ -165,6 +165,16 @@ public sealed class AgentColdStartTests
     }
 
     [Fact]
+    public void ForegroundRetryRequiresTheOriginalExplorerWindow()
+    {
+        Assert.True(AgentStartupForeground.IsOriginalExplorerForeground(5, "explorer", 5, "Explorer"));
+        Assert.False(AgentStartupForeground.IsOriginalExplorerForeground(5, "explorer", 6, "explorer"));
+        Assert.False(AgentStartupForeground.IsOriginalExplorerForeground(5, "explorer", 5, "Code"));
+        Assert.False(AgentStartupForeground.IsOriginalExplorerForeground(5, "Code", 5, "explorer"));
+        Assert.False(AgentStartupForeground.IsOriginalExplorerForeground(0, "explorer", 0, "explorer"));
+    }
+
+    [Fact]
     public void TaskNotFoundClassifierRecognizesClrMappedFileNotFoundAndComHResults()
     {
         Assert.True(AgentStartupAuthorization.IsTaskNotFoundException(new FileNotFoundException()));

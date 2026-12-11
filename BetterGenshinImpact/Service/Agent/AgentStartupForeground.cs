@@ -38,6 +38,10 @@ internal static class AgentStartupForeground
     [DllImport("user32.dll")]
     private static extern bool ShowWindowAsync(IntPtr window, int command);
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint thread, uint otherThread, [MarshalAs(UnmanagedType.Bool)] bool attach);
+
     internal static bool MinimizeWindow(IntPtr window) => window != IntPtr.Zero && ShowWindowAsync(window, SwMinimize);
 
     internal static bool IsYieldableClientProcess(string? processName)
@@ -50,6 +54,27 @@ internal static class AgentStartupForeground
 
         return YieldableClientProcesses.Contains(processName)
                || processName.StartsWith("DeepSeek", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsOriginalExplorerForeground(nint initialWindow, string? initialProcess,
+        nint currentWindow, string? currentProcess) =>
+        initialWindow != IntPtr.Zero && initialWindow == currentWindow &&
+        string.Equals(initialProcess, "explorer", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(currentProcess, "explorer", StringComparison.OrdinalIgnoreCase);
+
+    private static void TryActivateFromExplorer(nint gameWindow, nint explorerWindow)
+    {
+        var thread = Kernel32.GetCurrentThreadId();
+        var explorerThread = User32.GetWindowThreadProcessId(explorerWindow, out _);
+        if (explorerThread == 0 || explorerThread == thread || !AttachThreadInput(thread, explorerThread, true))
+            return;
+
+        try
+        {
+            if (SystemControl.GetForegroundWindowHandle() == explorerWindow && User32.IsWindow(gameWindow))
+                _ = User32.SetForegroundWindow(gameWindow);
+        }
+        finally { _ = AttachThreadInput(thread, explorerThread, false); }
     }
 
     internal static async Task<bool> WaitAsync(
@@ -92,6 +117,7 @@ internal static class AgentStartupForeground
         var sw = Stopwatch.StartNew();
         var attempts = 0;
         var chatYielded = false;
+        var explorerRetry = false;
 
         void TryActivateGameAndYield()
         {
@@ -122,6 +148,14 @@ internal static class AgentStartupForeground
             {
                 main.WindowState = WindowState.Minimized;
             }
+
+            if (!explorerRetry && !SystemControl.IsGenshinImpactActive() &&
+                IsOriginalExplorerForeground(initialForegroundWindow, foregroundProcessAtStart,
+                    SystemControl.GetForegroundWindowHandle(), SystemControl.GetActiveByProcess()))
+            {
+                explorerRetry = true;
+                TryActivateFromExplorer(gameWindow, initialForegroundWindow);
+            }
         }
 
         var ready = await WaitAsync(
@@ -144,17 +178,18 @@ internal static class AgentStartupForeground
             token: cancellationToken).ConfigureAwait(false);
 
         TaskControl.Logger.LogInformation(
-            "[AgentForeground] 前台交接: ready={Ready}, from={From}, current={Current}, chatYielded={ChatYielded}, attempts={Attempts}, elapsedMs={ElapsedMs}",
+            "[AgentForeground] 前台交接: ready={Ready}, from={From}, current={Current}, chatYielded={ChatYielded}, explorerRetry={ExplorerRetry}, attempts={Attempts}, elapsedMs={ElapsedMs}",
             ready,
             foregroundProcessAtStart,
             SystemControl.GetActiveByProcess(),
             chatYielded,
+            explorerRetry,
             attempts,
             sw.ElapsedMilliseconds);
 
         if (!ready)
         {
-            throw new AgentTaskFailureException("foreground_handoff_timeout", "启动前台交接超时，未能确认原神窗口稳定处于前台。");
+            throw new AgentTaskFailureException("foreground_handoff_timeout", "未能确认原神窗口稳定处于前台，请从任务栏切回原神后重试。");
         }
     }
 }

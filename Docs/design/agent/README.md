@@ -109,10 +109,11 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 
 ### Step 4.5 深度静态预检
 
-- `preflight_plan` 使用当前服务器时区的 04:00 游戏日边界，返回 `gameDay` 与实际校验星期排期的 `scheduleDay`。默认按当前游戏日校验能否立即提交；提前编排非今日计划时可传 `usePlanDay=true` 按所选 `day` 校验该日星期排期（若今日尚未就绪，则 `canSubmit=false` 并通过 `plan_day_differs` 提示）。看板预检默认按所选计划日期校验排期，只处理已启用且位于执行起点及其后的步骤。
+- `preflight_plan` 使用当前服务器时区的 04:00 游戏日边界，返回 `gameDay` 与实际校验星期排期的 `scheduleDay`。默认校验当前游戏日，提前编排时可传 `usePlanDay=true` 检查所选计划日。看板预检默认检查所选计划日，同时显示今日输入能否提交。检查范围为执行起点及其后已启用的步骤。
 - 预检核对生效的秘境、首领、队伍匹配表达式、TXT 或 JSON 战斗策略，以及配置组引用。它检查 JS 清单声明、版本要求、入口和图片文件头，也读取路线控制文件合并后的点位及键鼠事件。地脉花当天未安排和首领累计次数已达上限时会提示运行跳过。在游戏内确认队伍是否匹配，仍依赖执行时的识别。
 - `issues[]` 含 `severity`、`code`、`message`，有对应输入时还含 `stepId`、`displayName`、`parameter` 或 `assetRef`。静态错误返回 `plan_preflight_failed`，提交单计划及批次前会重新校验。出现无法加载的模板、配置组或主入口时，保留原有错误码及可用的步骤和路径信息。
-- `canSubmit` 反映静态检查与外部启动权限。窗口可用时 `window` 返回客户区尺寸和 `dpiScale`，最小化、分辨率异常等状态会给出提示。游戏关闭时窗口状态为 `not_available`，仍可检查静态输入。静态检查通过后，实际运行仍核验游戏窗口与账号。
+- `schedulePassed` 表示 `scheduleDay` 的静态检查是否通过。`canSubmitToday` 表示当前游戏日是否通过静态检查且外部启动已获授权。`canSubmit` 沿用两项均通过的口径。使用 `usePlanDay=true` 时，`success` 和 `issues` 反映所查排期，今日可提交状态以 `canSubmitToday` 为准。
+- 窗口可用时 `window` 返回客户区尺寸和 `dpiScale`，最小化、分辨率异常等状态会给出提示。游戏关闭时窗口状态为 `not_available`，仍可检查静态输入。实际运行会再次核验游戏窗口与账号。
 - 含战斗点位的路线会核对配置组生效的战斗策略。按游戏内队伍匹配时，`route_strategy_dynamic` 表示需在运行时确认。地脉花旧版花种会转换为当前名称，无法识别的生效花种会阻止提交。
 
 ### Step 4.5 本机资产与配置组
@@ -126,8 +127,9 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 
 - 玩家可在目标看板的「账号设置」录入游戏保存登录列表中的显示文字和已确认的 OCR 别名。MCP 可调用 `save_plan(uid, registerAccount=true, savedAccountText?, ocrAliases?)`，省略 `steps`。省略字段时保留现值，显示文字为空字符串时清除绑定，别名为空数组时清除别名。写入受 `AllowWrite` 控制。
 - 显示文字和别名忽略空白、掩码星号与大小写后须在不同 UID 之间唯一。名册仅存 UID、备注、显示文字及别名。
-- `verify_account(uid?, clientRequestId?)` 读取已运行客户端主界面的稳定 UID。省略 `uid` 时读取当前 UID，提供 `uid` 时比较期望值。运行记录的 `observedUid` 是实测值，目标不符返回 `uid_mismatch`。
-- `switch_account(uid, clientRequestId?)` 在已打开的官服 Windows 游戏主界面开始。当前及目标 UID 需已登记，目标需有保存登录显示文字。支持至少 1280×720 的 16:9 画面。切换前核验保留登录记录的单选状态，并在进入目标角色后连续两次读取 UID。认证界面、失焦或无法确认的画面会停止操作。
+- `verify_account(uid?, clientRequestId?)` 等待已运行的客户端进入主界面，再读取连续两次一致的 UID。省略 `uid` 时读取当前 UID，提供 `uid` 时比较期望值。运行记录的 `observedUid` 是实测值，目标不符返回 `uid_mismatch`。
+- `switch_account(uid, clientRequestId?)` 共用上述主界面等待。当前及目标 UID 需已登记，目标需有保存登录显示文字。支持至少 1280×720 的 16:9 画面。切换前核验保留登录记录的单选状态，进入目标角色后继续连续两次读取 UID。
+- 等待期间可以关闭已识别的普通菜单。加载和未知画面保持等待，超时返回 `main_ui_timeout`。进入切号流程后，认证界面、失焦或无法确认的画面会停止操作。
 - 两个工具均返回运行编号，通过 `get_run` 查终态或 `stop_run` 停止。幂等键绑定操作与目标 UID。
 
 ## 计划切号与多账号批次

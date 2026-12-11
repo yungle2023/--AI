@@ -31,7 +31,7 @@ internal sealed record PlanPreflightIssue(string Severity, string Code, string M
 internal sealed record PlanWindowCheck(string State, int? Width = null, int? Height = null, float? DpiScale = null);
 
 internal sealed record PlanPreflight(FrozenPlan Input, string GameDay, string ScheduleDay,
-    PlanWindowCheck Window, PlanPreflightIssue[] Issues, bool CanSubmitToday = true)
+    PlanWindowCheck Window, PlanPreflightIssue[] Issues, bool CanSubmitToday)
 {
     public bool HasErrors => Issues.Any(issue => issue.Severity == "error");
     public bool CanSubmit => !HasErrors && CanSubmitToday;
@@ -48,7 +48,8 @@ public sealed partial class PlanService
         var scheduleDay = usePlanDay ? planDay : currentGameDay;
         var scheduleDate = scheduleDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var issues = ValidateInputs(input, config, scheduleDay);
-        var canSubmitToday = true;
+        var todayFirstError = (scheduleDay == currentGameDay ? issues : ValidateInputs(input, config, currentGameDay))
+            .FirstOrDefault(issue => issue.Severity == "error");
         if (input.Plan.Day != currentDate)
         {
             if (!usePlanDay)
@@ -57,8 +58,6 @@ public sealed partial class PlanService
             }
             else
             {
-                var todayFirstError = ValidateInputs(input, config, currentGameDay).FirstOrDefault(i => i.Severity == "error");
-                canSubmitToday = todayFirstError is null;
                 issues.Add(new("warning", "plan_day_differs", todayFirstError is null
                     ? $"所选计划日期为 {input.Plan.Day}（已按该日期星期排期检查）；当前游戏日为 {currentDate}，若今日直接提交将按今日排期运行。"
                     : $"所选计划日期为 {input.Plan.Day}（已按该日期星期排期检查）；当前游戏日 {currentDate} 排期未就绪（{todayFirstError.Describe()}），今日不可直接提交。"));
@@ -66,7 +65,7 @@ public sealed partial class PlanService
         }
         var window = ReadPlanWindow();
         if (CheckPlanWindow(window, switchAccount) is { } warning) issues.Add(warning);
-        return new(input, currentDate, scheduleDate, window, issues.ToArray(), canSubmitToday);
+        return new(input, currentDate, scheduleDate, window, issues.ToArray(), todayFirstError is null);
     }
 
     private DateOnly CurrentGameDay() => DateOnly.FromDateTime(_clock.GetServerTimeNow().AddHours(-4).DateTime);

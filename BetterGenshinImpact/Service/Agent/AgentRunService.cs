@@ -693,6 +693,8 @@ public sealed partial class AgentRunService
             if (_prepareAccountRuntime)
             {
                 await EnsureGameRuntimeReadyAsync(setup, false, ct, existingWin32GameOnly: true).ConfigureAwait(false);
+                // Keep the existing auto-enter trigger running while the game is still loading.
+                await AccountMainUi.WaitAsync(ct).ConfigureAwait(false);
                 if (handle.SavedAccount is not null)
                 {
                     runner = new TaskRunner();

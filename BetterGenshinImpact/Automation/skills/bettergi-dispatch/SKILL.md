@@ -35,13 +35,13 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 
 ## 编排和执行账号计划
 
-原神官服 Windows 客户端已进入主界面后，可提交 `verify_account(uid?)` 读取或核验当前 UID。玩家要求切号时，确认目标账号已在看板登记游戏保存登录列表的显示文字，再提交 `switch_account(uid)`。两个操作使用 `get_run(runId)` 确认终态及 `observedUid`，可用 `stop_run(runId)` 停止。遇到人工验证或登录凭据提示时，由玩家在客户端处理。
+原神官服 Windows 客户端已运行时，可提交 `verify_account(uid?)` 读取或核验当前 UID。玩家要求切号时，确认目标账号已在看板登记游戏保存登录列表的显示文字，再提交 `switch_account(uid)`。两项操作会等待主界面并可关闭已经识别的普通菜单。用 `get_run(runId)` 确认终态及 `observedUid`，用 `stop_run(runId)` 停止。遇到人工验证或登录凭据提示时，由玩家在客户端处理。
 
 按玩家要求在执行单账号计划前切号时，给 `preflight_plan` 和 `submit_plan` 传入 `switchAccount=true`。运行多号时，先读取各计划版本，再调用 `submit_plan_batch`，为每个账号提供 `uid`、`expectedPlanRevision` 和所选 `day`。通过 `get_run` 核对批次及 `accounts` 中每个账号的结果。
 
 1. 用 `list_plan_templates` 查询已登记 UID、模板与本体入口目录。手工编排使用目录中的 `driverType` 和 `entryRef`。无模板计划下新增的内置步骤会自动初始化看板默认任务设置；若包含 `auto_domain` 或 `auto_boss` 步骤，提交前应确认玩家已在看板或关联配置中选定具体秘境或首领名称。
 2. 用 `get_plan` 读取计划、`planRevision` 和步骤参数。用 `import_plan` 单向导入模板，或用 `save_plan` 保存整份有序列表。首次保存带 `expectedPlanRevision=0`，后续带读回的修订号，并保留已有步骤 ID。入口具有 `parameterSchema` 时，可在对应步骤的 `parameters` 中只填要修改的字段。收到 `plan_revision_conflict` 后重新读取并核对，再修改。
-3. 用 `preflight_plan` 检查当前 `gameDay` 生效的安排、资产和权限（提前编排非今日计划可传 `usePlanDay=true` 核对该日星期排期）。失败时按 `issues` 的步骤、字段或资产指出需要修正的位置。窗口不可用时仍可完成离线检查。按玩家要求用 `submit_plan` 提交指定版本，然后用 `get_run` 和 `stop_run` 按运行号查询或停止。换会话后用 `list_runs(planId)` 找回记录。
+3. 用 `preflight_plan` 检查安排、资产和权限。提前编排可传 `usePlanDay=true`，用 `schedulePassed` 核对所查日期的排期，用 `canSubmitToday` 确认今日静态提交条件。失败时按 `issues` 的步骤、字段或资产指出需要修正的位置。窗口不可用时仍可完成离线检查。按玩家要求用 `submit_plan` 提交指定版本，然后用 `get_run` 和 `stop_run` 按运行号查询或停止。换会话后用 `list_runs(planId)` 找回记录。
 4. 检查每一步的状态和详情。当详情写着「领取结果未核验」时，报告流程完成，保留游戏内收益待核对。启动受游戏主界面连续两帧 UID 核验约束。预检可离线完成。
 
 ## 用本机资产创建配置组

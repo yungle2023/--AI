@@ -493,6 +493,8 @@ public partial class TargetBoardViewModel : ViewModel
         var state = !check.HasErrors ? "预检通过" : "预检未通过";
         var dayLabel = check.ScheduleDay == check.GameDay ? $"游戏日 {check.GameDay}" : $"计划日 {check.ScheduleDay}（当前游戏日 {check.GameDay}）";
         var summary = $"v{input.Plan.PlanRevision} {state} · {dayLabel} · {input.Plan.Steps.Skip(input.StartIndex).Count(s => s.Enabled)} 个待检查步骤";
+        if (check.ScheduleDay != check.GameDay)
+            summary += check.CanSubmitToday ? " · 今日输入可提交" : " · 今日输入不可提交";
         var preview = check.Issues.OrderBy(issue => issue.Severity == "error" ? 0 : 1)
             .Take(4).Select(issue => issue.Describe());
         var details = check.Window.State switch

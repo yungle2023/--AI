@@ -75,17 +75,17 @@ public sealed partial class BridgeMcpTools
     }
 
     [McpServerTool(Name = "verify_account")]
-    [Description("从已运行的原神主界面读取稳定 UID，可传期望 UID；返回运行号，通过 get_run 查看 observedUid。")]
+    [Description("等待已运行的原神进入主界面后读取稳定 UID。可传期望 UID，通过 get_run 查看 observedUid。")]
     public Task<string> VerifyAccountAsync(string? uid = null, string? clientRequestId = null, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.VerifyAccount, new { uid, clientRequestId }, ct);
 
     [McpServerTool(Name = "switch_account")]
-    [Description("从当前游戏主界面切换至已登记的保存账号并核验 UID；返回运行号，通过 get_run 查询、stop_run 停止。")]
+    [Description("等待已运行的原神进入主界面后切换至已登记的保存账号并核验 UID。通过 get_run 查询、stop_run 停止。")]
     public Task<string> SwitchAccountAsync(string uid, string? clientRequestId = null, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.SwitchAccount, new { uid, clientRequestId }, ct);
 
     [McpServerTool(Name = "preflight_plan", ReadOnly = true)]
-    [Description("核对已保存计划在当前游戏日（或指定 usePlanDay=true 时按计划日期）的有效任务、策略与脚本资产，返回问题所在步骤和字段。游戏窗口可用时报告尺寸与 DPI。")]
+    [Description("检查已保存计划的任务、策略和资产。schedulePassed 表示所查日期的静态检查结果，canSubmitToday 表示当前游戏日是否具备静态提交条件及执行权限。")]
     public Task<string> PreflightPlanAsync(string uid, string? day = null, bool switchAccount = false,
         [Description("为 true 时按所选计划日期（day）校验星期排期；默认按当前服务器游戏日校验能否立即提交。")]
         bool usePlanDay = false, CancellationToken ct = default) =>
