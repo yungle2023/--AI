@@ -135,10 +135,14 @@
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                             <TextBlock Text="{Binding RunState}" Margin="0,4,0,0"
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                            <ui:Button Content="{i18n:T 查看计划}" Margin="0,10,0,0"
-                                                       HorizontalAlignment="Left"
-                                                       Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=Page}}"
-                                                       CommandParameter="{Binding}" />
+                                            <WrapPanel Margin="0,10,0,0">
+                                                <ui:Button Content="{i18n:T 查看计划}" Margin="0,0,6,0"
+                                                           Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                           CommandParameter="{Binding}" />
+                                                <ui:Button Content="{i18n:T 账号设置}"
+                                                           Command="{Binding DataContext.EditAccountCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                           CommandParameter="{Binding}" />
+                                            </WrapPanel>
                                         </StackPanel>
                                     </Grid>
                                 </ui:Card>
@@ -166,6 +170,9 @@
                                   AutomationProperties.Name="{i18n:T 计划账号}" />
                         <DatePicker Width="135" Margin="0,0,8,6" SelectedDate="{Binding SelectedDate}"
                                     AutomationProperties.Name="{i18n:T 计划日期}" />
+                        <CheckBox Margin="0,0,8,6" Content="{i18n:T 执行前可切号}" IsChecked="{Binding SwitchAccountBeforeRun}"
+                                  ToolTip="{i18n:T 使用账号设置中登记的游戏登录记录}"
+                                  Visibility="{Binding IsLive, Converter={StaticResource VisibleWhenTrue}}" />
                     </WrapPanel>
                 </DockPanel>
 
@@ -393,15 +400,23 @@
                         BorderBrush="{DynamicResource SystemAccentColorPrimaryBrush}"
                         BorderThickness="1" CornerRadius="10" Padding="18">
                     <StackPanel>
-                        <ui:TextBlock Text="{i18n:T 添加账号}" FontTypography="BodyStrong" Margin="0,0,0,4" />
+                        <ui:TextBlock Text="{Binding AccountDialogTitle}" FontTypography="BodyStrong" Margin="0,0,0,4" />
                         <TextBlock Text="{i18n:T 备注（显示名称）}" Margin="0,0,0,4"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                         <ui:TextBox Text="{Binding NewNote, UpdateSourceTrigger=PropertyChanged}"
                                     PlaceholderText="{i18n:T 例如：大号}" Margin="0,0,0,10" />
                         <TextBlock Text="{i18n:T UID}" Margin="0,0,0,4"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                        <ui:TextBox Text="{Binding NewUid, UpdateSourceTrigger=PropertyChanged}"
+                        <ui:TextBox Text="{Binding NewUid, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding EditingAccount}"
                                     PlaceholderText="{i18n:T 9 至 10 位完整 UID}" Margin="0,0,0,8" />
+                        <TextBlock Text="{i18n:T 登录列表显示文字（选填）}" Margin="0,0,0,4"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <ui:TextBox Text="{Binding NewSavedAccountText, UpdateSourceTrigger=PropertyChanged}"
+                                    PlaceholderText="{i18n:T 填写游戏保存列表显示的名称}" Margin="0,0,0,8" />
+                        <TextBlock Text="{i18n:T OCR 别名（选填，每行一项）}" Margin="0,0,0,4"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <ui:TextBox Text="{Binding NewOcrAliases, UpdateSourceTrigger=PropertyChanged}"
+                                    AcceptsReturn="True" MaxHeight="80" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8" />
                         <TextBlock Text="{Binding AddAccountError}" Foreground="#FFE05A5A" TextWrapping="Wrap" Margin="0,0,0,8"
                                    Visibility="{Binding HasAddAccountError, Converter={StaticResource VisibleWhenTrue}}" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

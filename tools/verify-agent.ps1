@@ -85,7 +85,8 @@ try {
     }
 
     foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting', 'start_app', 'start_game', 'submit_run', 'get_run', 'stop_run',
-        'list_plan_templates', 'get_plan', 'import_plan', 'save_plan', 'preflight_plan', 'submit_plan', 'list_runs') {
+        'list_plan_templates', 'get_plan', 'import_plan', 'save_plan', 'preflight_plan', 'submit_plan', 'list_runs',
+        'verify_account', 'switch_account', 'submit_plan_batch') {
         if ($installedOffline.tools -notcontains $requiredTool) {
             throw "随包桥接缺少预期 MCP 工具：$requiredTool"
         }

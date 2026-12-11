@@ -32,6 +32,11 @@ public partial class TargetBoardViewModel : ViewModel
 
     [ObservableProperty] private string _newUid = "";
     [ObservableProperty] private string _newNote = "";
+    [ObservableProperty] private string _newSavedAccountText = "";
+    [ObservableProperty] private string _newOcrAliases = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AccountDialogTitle))]
+    private bool _editingAccount;
     [ObservableProperty] private string _addAccountError = "";
     [ObservableProperty] private bool _showAddAccount;
     [ObservableProperty] private bool _showDeleteAccount;
@@ -41,6 +46,7 @@ public partial class TargetBoardViewModel : ViewModel
     [ObservableProperty] private AgentPlanEntry[] _entries = [];
     [ObservableProperty] private string? _selectedUid;
     [ObservableProperty] private DateTime? _selectedDate;
+    [ObservableProperty] private bool _switchAccountBeforeRun;
     [ObservableProperty] private bool _editing;
     [ObservableProperty] private string _heading = "";
     [ObservableProperty] private int _selectedTab;
@@ -59,6 +65,7 @@ public partial class TargetBoardViewModel : ViewModel
     public bool HasActiveRunText => !string.IsNullOrWhiteSpace(ActiveRunText);
     public bool HasStatus => !string.IsNullOrWhiteSpace(Status);
     public bool HasAddAccountError => !string.IsNullOrWhiteSpace(AddAccountError);
+    public string AccountDialogTitle => EditingAccount ? "账号设置" : "添加账号";
     public bool ShowStepEditor => SelectedStep is { HasEditor: true };
     public bool ShowStepEmptyState => HasSelectedStep && !ShowStepEditor;
 
@@ -148,15 +155,39 @@ public partial class TargetBoardViewModel : ViewModel
     [RelayCommand]
     private void BeginAddAccount()
     {
-        AddAccountError = NewNote = NewUid = "";
+        ClearAccountEditor();
         ShowAddAccount = true;
+    }
+
+    [RelayCommand]
+    private void EditAccount(PlanOverviewRow? row)
+    {
+        if (row is null) return;
+        Guard(() =>
+        {
+            var account = _plans.GetAccount(row.Uid);
+            if (account is null) throw new PlanException("account_not_found", "账号已从名册移除。");
+            EditingAccount = true;
+            AddAccountError = "";
+            NewUid = row.Uid;
+            NewNote = account.Note ?? "";
+            NewSavedAccountText = account.SavedAccountText ?? "";
+            NewOcrAliases = string.Join(Environment.NewLine, account.OcrAliases);
+            ShowAddAccount = true;
+        });
     }
 
     [RelayCommand]
     private void CancelAddAccount()
     {
-        AddAccountError = NewNote = NewUid = "";
+        ClearAccountEditor();
         ShowAddAccount = false;
+    }
+
+    private void ClearAccountEditor()
+    {
+        EditingAccount = false;
+        AddAccountError = NewNote = NewUid = NewSavedAccountText = NewOcrAliases = "";
     }
 
     [RelayCommand]
@@ -165,14 +196,18 @@ public partial class TargetBoardViewModel : ViewModel
         try
         {
             var uid = NewUid.Trim();
-            _plans.Register(
-                uid,
-                string.IsNullOrWhiteSpace(NewNote) ? null : NewNote.Trim());
-            AddAccountError = NewNote = NewUid = "";
+            var aliases = NewOcrAliases.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            // With the add dialog, omitted values preserve an existing registration.
+            var note = EditingAccount || !string.IsNullOrWhiteSpace(NewNote) ? NewNote.Trim() : null;
+            var savedText = EditingAccount || !string.IsNullOrWhiteSpace(NewSavedAccountText) ? NewSavedAccountText.Trim() : null;
+            if (EditingAccount && _plans.GetAccount(uid) is null)
+                throw new PlanException("account_not_found", "账号已从名册移除。");
+            _plans.Register(uid, note, savedText, EditingAccount || aliases.Length > 0 ? aliases : null);
+            ClearAccountEditor();
             ShowAddAccount = false;
             RefreshCatalog();
             RefreshOverview();
-            Status = $"已登记 UID {uid}";
+            Status = $"已保存账号 {uid}";
         }
         catch (PlanException ex)
         {
@@ -458,7 +493,7 @@ public partial class TargetBoardViewModel : ViewModel
     private void Preflight() => Guard(() =>
     {
         if (OfflinePreview || !RequireSaved()) return;
-        var input = _plans.Preflight(SelectedUid!, Day);
+        var input = _plans.Preflight(SelectedUid!, Day, SwitchAccountBeforeRun);
         Status = $"v{input.Plan.PlanRevision} 预检通过 · {input.Plan.Steps.Skip(input.StartIndex).Count(s => s.Enabled)} 个待执行步骤";
     });
 
@@ -467,7 +502,7 @@ public partial class TargetBoardViewModel : ViewModel
     {
         if (_config is null || _runs is null || !RequireSaved()) return;
         var (config, revision) = _config.CaptureFrozenConfig();
-        var result = _plans.Submit(_runs, SelectedUid!, Day, Revision, null, config, revision);
+        var result = _plans.Submit(_runs, SelectedUid!, Day, Revision, null, config, revision, SwitchAccountBeforeRun);
         Status = result.Success ? $"已提交 {result.Snapshot!.RunId}" : result.ErrorMessage ?? "计划提交失败。";
         RefreshRuns();
     });
@@ -493,7 +528,10 @@ public partial class TargetBoardViewModel : ViewModel
     {
         if (_runs is null) return;
         var active = _runs.ActiveSnapshot;
-        ActiveRunText = active == null ? "" : $"活动运行 · {active.TaskName} · {StatusLabel(active.State)}";
+        var runningAccount = active?.Accounts?.FirstOrDefault(account => account.State == "running");
+        ActiveRunText = active == null ? "" : runningAccount is null
+            ? $"活动运行 · {active.TaskName} · {StatusLabel(active.State)}"
+            : $"活动运行 · {active.TaskName} · {runningAccount.ExecutionOrder}/{active.Accounts!.Length} · UID {runningAccount.Uid}";
         StopCommand.NotifyCanExecuteChanged();
         if (!Editing)
         {

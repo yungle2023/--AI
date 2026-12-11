@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,10 +29,23 @@ public sealed partial class AgentRunService
         lock (_sync)
         {
             EnsureInitializedNoLock();
-            return _runsById.Values.Where(r => r.PlanId == planId && r.RunKind == "account_plan")
+            return _runsById.Values.Select(run => ProjectPlanHistory(run, planId)).OfType<AgentRunSnapshot>()
                 .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.RunId, StringComparer.Ordinal)
                 .Take(limit).ToArray();
         }
+    }
+
+    private static AgentRunSnapshot? ProjectPlanHistory(AgentRunSnapshot run, string planId)
+    {
+        if (run.RunKind == "account_plan" && run.PlanId == planId) return run;
+        var account = run.Accounts?.FirstOrDefault(item => item.PlanId == planId);
+        return account is null ? null : run with
+        {
+            Uid = account.Uid, Day = account.Day, PlanId = account.PlanId, PlanRevision = account.PlanRevision,
+            Assets = account.Assets, Steps = account.Steps, State = account.State, ObservedUid = account.ObservedUid,
+            StartedAt = account.StartedAt, EndedAt = account.EndedAt, ErrorCode = account.ErrorCode, Message = account.Message,
+            Accounts = null
+        };
     }
 
     internal AgentRunSnapshot? ActiveSnapshot
@@ -39,8 +53,14 @@ public sealed partial class AgentRunService
         get { lock (_sync) return _activeRun == null ? null : _runsById[_activeRun.RunId]; }
     }
 
-    private static AgentRunStepSnapshot[]? FinishSteps(AgentRunSnapshot run, string interrupted) =>
-        run.Steps?.Select(s => s.State switch
+    private static AgentRunStepSnapshot[] CreatePlanSteps(FrozenPlan plan) =>
+        plan.Plan.Steps.Select((step, index) => new AgentRunStepSnapshot(step.StepId, index + 1,
+            step.DriverType, step.EntryRef, step.DisplayName, step.Enabled,
+            !step.Enabled ? "skipped_disabled" : index < plan.StartIndex ? "skipped_before_start" : "pending",
+            step.ParameterSource)).ToArray();
+
+    private static AgentRunStepSnapshot[]? FinishSteps(AgentRunStepSnapshot[]? steps, string interrupted) =>
+        steps?.Select(s => s.State switch
         {
             "pending" => s with { State = "not_run" },
             "running" => s with { State = interrupted, EndedAt = DateTimeOffset.UtcNow,
@@ -48,20 +68,64 @@ public sealed partial class AgentRunService
             _ => s
         }).ToArray();
 
-    private void UpdateStep(ActiveRunHandle handle, int index, string state, string? detail = null, string? error = null)
+    private static AgentAccountRunSnapshot[]? FinishBatchAccounts(AgentAccountRunSnapshot[]? accounts,
+        string interrupted, string? error, string? message) =>
+        accounts?.Select(account => account.State switch
+        {
+            "pending" => account with { State = "not_run", Steps = FinishSteps(account.Steps, interrupted)!,
+                EndedAt = DateTimeOffset.UtcNow, ErrorCode = error, Message = message },
+            "running" => account with { State = interrupted == "cancelled" ? "cancelled" : "failed",
+                Steps = FinishSteps(account.Steps, interrupted)!, EndedAt = DateTimeOffset.UtcNow,
+                ErrorCode = error, Message = message },
+            _ => account
+        }).ToArray();
+
+    private static AgentRunSnapshot ReplaceBatchAccount(AgentRunSnapshot snapshot, int index, AgentAccountRunSnapshot account)
+    {
+        var accounts = snapshot.Accounts!.ToArray();
+        accounts[index] = account;
+        return snapshot with { Accounts = accounts };
+    }
+
+    private void StorePlanProgress(ActiveRunHandle handle, AgentRunSnapshot snapshot)
+    {
+        WriteRunFileAtomically(handle.RunsDirectory, snapshot);
+        _runsById[handle.RunId] = snapshot;
+    }
+
+    private void UpdateStep(ActiveRunHandle handle, int? batchIndex, int index, string state, string? detail = null, string? error = null)
     {
         lock (_sync)
         {
             var snapshot = _runsById[handle.RunId];
-            var steps = snapshot.Steps!.ToArray();
+            var account = batchIndex is { } item ? snapshot.Accounts![item] : null;
+            var steps = (account?.Steps ?? snapshot.Steps!).ToArray();
             var step = steps[index];
             steps[index] = step with { State = state, Detail = detail, ErrorCode = error,
                 StartedAt = step.StartedAt ?? DateTimeOffset.UtcNow,
                 EndedAt = state == "running" ? null : DateTimeOffset.UtcNow };
-            snapshot = snapshot with { Steps = steps };
-            WriteRunFileAtomically(handle.RunsDirectory, snapshot);
-            _runsById[handle.RunId] = snapshot;
+            snapshot = account is null ? snapshot with { Steps = steps } :
+                ReplaceBatchAccount(snapshot, batchIndex!.Value, account with { Steps = steps });
+            StorePlanProgress(handle, snapshot);
         }
+    }
+
+    private void UpdatePlanObservedUid(ActiveRunHandle handle, int? batchIndex, string uid)
+    {
+        lock (_sync)
+        {
+            var snapshot = _runsById[handle.RunId];
+            snapshot = batchIndex is { } item
+                ? ReplaceBatchAccount(snapshot, item, snapshot.Accounts![item] with { ObservedUid = uid })
+                : snapshot with { ObservedUid = uid };
+            StorePlanProgress(handle, snapshot);
+        }
+    }
+
+    private static void ClearPlanStart(ActiveRunHandle handle, FrozenPlan plan)
+    {
+        try { plan.ClearStartOnSuccess?.Invoke(); }
+        catch (Exception ex) { Serilog.Log.Warning(ex, "计划结束后清除起点标记失败 {RunId} {PlanId}", handle.RunId, plan.Plan.PlanId); }
     }
 
     private static bool IsPlanRunCancelled(ActiveRunHandle handle, CancellationToken ct) =>
@@ -70,20 +134,30 @@ public sealed partial class AgentRunService
         || handle.Cts.IsCancellationRequested
         || handle.AmbientScope is { IsCancellationRequested: true };
 
-    private async Task ExecutePlanAsync(ActiveRunHandle handle, FrozenPlan input, CancellationToken ct)
+    private bool UsesProductionPlanRuntime => _planStepExecutor is null && _planProjectExecutor is null;
+
+    private async Task ExecutePlanAsync(ActiveRunHandle handle, FrozenPlan input, CancellationToken ct, int? batchIndex = null)
     {
         var config = handle.FrozenConfig!;
         TaskRunner? runner = null;
         // Tests may inject step/group executors; skip game runtime in that case.
-        var useProductionRuntime = _planStepExecutor is null && _planProjectExecutor is null;
+        var useProductionRuntime = UsesProductionPlanRuntime;
         try
         {
             if (useProductionRuntime)
             {
-                await EnsureGameRuntimeReadyAsync(config, true, ct);
+                await EnsureGameRuntimeReadyAsync(config, true, ct, requireWin32Game: input.SwitchTarget is not null);
                 runner = new TaskRunner();
                 RunnerContext.Instance.Clear();
                 runner.Init();
+            }
+            if (input.SwitchTarget is { } target)
+            {
+                if (useProductionRuntime) await new ReturnMainUiTask().Start(ct);
+                var observed = (await _accountExecutor(handle.RunId, target, ct)).ToString(CultureInfo.InvariantCulture);
+                UpdatePlanObservedUid(handle, batchIndex, observed);
+                if (observed != input.Plan.Uid)
+                    throw new AgentTaskFailureException("uid_mismatch", $"切换后的 UID {observed} 与计划 {input.Plan.Uid} 不一致。");
             }
             var failed = false;
             for (var i = input.StartIndex; i < input.Plan.Steps.Length; i++)
@@ -98,7 +172,7 @@ public sealed partial class AgentRunService
                     await new ReturnMainUiTask().Start(ct);
                 }
                 await _uidVerifier.VerifyAsync(input.Plan.Uid, ct);
-                UpdateStep(handle, i, "running");
+                UpdateStep(handle, batchIndex, i, "running");
                 try
                 {
                     if (_planStepExecutor != null) await _planStepExecutor(step, ct);
@@ -107,7 +181,7 @@ public sealed partial class AgentRunService
                         var group = await RunPlanGroupAsync(input, step, ct);
                         ct.ThrowIfCancellationRequested();
                         if (useProductionRuntime) MainUiGameUidVerifier.CheckCapture();
-                        UpdateStep(handle, i, group.Executed == 0 ? "skipped" : "succeeded",
+                        UpdateStep(handle, batchIndex, i, group.Executed == 0 ? "skipped" : "succeeded",
                             $"已执行 {group.Executed} 次，按调度规则跳过 {group.Skipped} 次。");
                         continue;
                     }
@@ -117,7 +191,7 @@ public sealed partial class AgentRunService
                 }
                 catch (AgentTaskFailureException ex) when (ex.ErrorCode == "step_skipped" && !IsPlanRunCancelled(handle, ct))
                 {
-                    UpdateStep(handle, i, "skipped", ex.Message);
+                    UpdateStep(handle, batchIndex, i, "skipped", ex.Message);
                     continue;
                 }
                 catch (Exception ex) when (!IsPlanRunCancelled(handle, ct))
@@ -128,7 +202,7 @@ public sealed partial class AgentRunService
                         catch (AgentTaskFailureException captureEx) when (
                             captureEx.ErrorCode is "game_exited" or "capture_not_initialized" or "capture_stopped")
                         {
-                            UpdateStep(handle, i, "failed", captureEx.Message, captureEx.ErrorCode);
+                            UpdateStep(handle, batchIndex, i, "failed", captureEx.Message, captureEx.ErrorCode);
                             throw;
                         }
                         catch
@@ -139,12 +213,12 @@ public sealed partial class AgentRunService
 
                     var code = (ex as AgentTaskFailureException)?.ErrorCode
                         ?? (ex is OperationCanceledException ? "step_cancelled" : "step_exception");
-                    UpdateStep(handle, i, "failed", ex.Message, code);
+                    UpdateStep(handle, batchIndex, i, "failed", ex.Message, code);
                     if (code is "uid_mismatch" or "game_exited" or "capture_not_initialized" or "capture_stopped") throw;
                     failed = true;
                     continue;
                 }
-                UpdateStep(handle, i, "succeeded", step.DriverType == PlanService.Builtin && step.EntryRef == "claim_mail"
+                UpdateStep(handle, batchIndex, i, "succeeded", step.DriverType == PlanService.Builtin && step.EntryRef == "claim_mail"
                     ? "邮件检查流程已完成，领取结果未核验" : "执行流程已完成，游戏内收益未核验");
             }
             if (failed) throw new AgentTaskFailureException("plan_step_failed", "部分步骤失败，请查看分步记录。");
@@ -154,6 +228,91 @@ public sealed partial class AgentRunService
             try { runner?.End(); }
             catch (Exception ex) { Serilog.Log.Warning(ex, "计划运行清理失败 {RunId}", handle.RunId); }
         }
+    }
+
+    private async Task ExecuteBatchAsync(ActiveRunHandle handle, FrozenPlanBatch batch, CancellationToken ct)
+    {
+        if (UsesProductionPlanRuntime)
+        {
+            await EnsureGameRuntimeReadyAsync(handle.FrozenConfig!, true, ct, requireWin32Game: true);
+            await new ReturnMainUiTask().Start(ct);
+        }
+        var currentUid = (await _accountExecutor(handle.RunId, null, ct)).ToString(CultureInfo.InvariantCulture);
+        if (!batch.Plans[0].SwitchTarget!.RegisteredUids.Contains(currentUid))
+            throw new AgentTaskFailureException("source_account_unknown", "当前 UID 未登记，已停止批次。");
+
+        var sequence = Enumerable.Range(0, batch.Plans.Length)
+            .OrderBy(index => batch.Plans[index].Plan.Uid == currentUid ? 0 : 1).ToArray();
+        var failures = 0;
+        for (var position = 0; position < sequence.Length; position++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var index = sequence[position];
+            var plan = batch.Plans[index];
+            lock (_sync)
+            {
+                var snapshot = _runsById[handle.RunId];
+                StorePlanProgress(handle, ReplaceBatchAccount(snapshot, index, snapshot.Accounts![index] with
+                {
+                    ExecutionOrder = position + 1, StartedAt = DateTimeOffset.UtcNow, State = "running"
+                }));
+            }
+
+            try
+            {
+                await ExecutePlanAsync(handle, plan, ct, index);
+                CompleteBatchAccount(handle, index, plan, ct, null);
+            }
+            catch (AgentTaskFailureException ex) when (!IsPlanRunCancelled(handle, ct))
+            {
+                failures++;
+                CompleteBatchAccount(handle, index, plan, ct, ex);
+                if (!batch.ContinueOnError ||
+                    (position + 1 < sequence.Length && !await CanContinueBatchAsync(handle, plan, ex, ct)))
+                    throw new AgentTaskFailureException("batch_stopped", $"账号 {plan.Plan.Uid} 执行失败，批次已停止：{ex.Message}");
+            }
+        }
+
+        if (failures > 0)
+            throw new AgentTaskFailureException("batch_account_failed", $"{failures} 个账号未成功执行，请查看分账号结果。");
+    }
+
+    private void CompleteBatchAccount(ActiveRunHandle handle, int index, FrozenPlan plan, CancellationToken ct,
+        AgentTaskFailureException? failure)
+    {
+        lock (_sync)
+        {
+            if (IsPlanRunCancelled(handle, ct))
+                throw new OperationCanceledException(ct);
+
+            var snapshot = _runsById[handle.RunId];
+            var account = snapshot.Accounts![index];
+            StorePlanProgress(handle, ReplaceBatchAccount(snapshot, index, account with
+            {
+                State = failure is null ? "succeeded" : "failed",
+                ErrorCode = failure?.ErrorCode,
+                Message = failure?.Message ??
+                    (account.Steps.All(step => step.State.StartsWith("skipped", StringComparison.Ordinal))
+                        ? "本次计划没有实际执行的步骤，请查看跳过原因。" : "账号计划执行完成。"),
+                EndedAt = DateTimeOffset.UtcNow,
+                Steps = FinishSteps(account.Steps, "interrupted")!
+            }));
+            if (failure is null) ClearPlanStart(handle, plan);
+        }
+    }
+
+    private async Task<bool> CanContinueBatchAsync(ActiveRunHandle handle, FrozenPlan plan,
+        AgentTaskFailureException failure, CancellationToken ct)
+    {
+        if (failure.ErrorCode is "account_verification_required" or "account_game_focus_lost" or
+            "account_popup_blocking" or "uid_mismatch" or "game_exited" or "capture_not_initialized" or "capture_stopped")
+            return false;
+        try
+        {
+            var current = (await _accountExecutor(handle.RunId, null, ct)).ToString(CultureInfo.InvariantCulture);
+            return plan.SwitchTarget!.RegisteredUids.Contains(current);
+        }
+        catch (AgentTaskFailureException) when (!IsPlanRunCancelled(handle, ct)) { return false; }
     }
 
     private Task<PlanScriptGroupResult> RunPlanGroupAsync(FrozenPlan input, AgentPlanStep step, CancellationToken ct)

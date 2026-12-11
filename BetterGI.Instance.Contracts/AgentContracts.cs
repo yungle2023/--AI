@@ -22,7 +22,10 @@ public static class AgentOperations
     public const string SavePlan = "agent.savePlan";
     public const string PreflightPlan = "agent.preflightPlan";
     public const string SubmitPlan = "agent.submitPlan";
+    public const string SubmitPlanBatch = "agent.submitPlanBatch";
     public const string ListRuns = "agent.listRuns";
+    public const string VerifyAccount = "agent.verifyAccount";
+    public const string SwitchAccount = "agent.switchAccount";
 
     public static readonly string[] Supported =
     [
@@ -39,7 +42,10 @@ public static class AgentOperations
         SavePlan,
         PreflightPlan,
         SubmitPlan,
-        ListRuns
+        SubmitPlanBatch,
+        ListRuns,
+        VerifyAccount,
+        SwitchAccount
     ];
 }
 
@@ -73,6 +79,10 @@ public sealed record AgentRunSnapshot
 {
     public string RunKind { get; init; } = "solo_task";
     public string? Uid { get; init; }
+    public string? ObservedUid { get; init; }
+    public bool? SwitchAccount { get; init; }
+    public bool? ContinueOnError { get; init; }
+    public AgentAccountRunSnapshot[]? Accounts { get; init; }
     public string? Day { get; init; }
     public string? PlanId { get; init; }
     public long? PlanRevision { get; init; }

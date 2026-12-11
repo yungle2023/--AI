@@ -35,6 +35,10 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 
 ## 编排和执行账号计划
 
+原神官服 Windows 客户端已进入主界面后，可提交 `verify_account(uid?)` 读取或核验当前 UID。玩家要求切号时，确认目标账号已在看板登记游戏保存登录列表的显示文字，再提交 `switch_account(uid)`。两个操作使用 `get_run(runId)` 确认终态及 `observedUid`，可用 `stop_run(runId)` 停止。遇到人工验证或登录凭据提示时，由玩家在客户端处理。
+
+按玩家要求在执行单账号计划前切号时，给 `preflight_plan` 和 `submit_plan` 传入 `switchAccount=true`。运行多号时，先读取各计划版本，再调用 `submit_plan_batch`，为每个账号提供 `uid`、`expectedPlanRevision` 和所选 `day`。通过 `get_run` 核对批次及 `accounts` 中每个账号的结果。
+
 1. 用 `list_plan_templates` 查询已登记 UID、模板与本体入口目录。手工编排使用目录中的 `driverType` 和 `entryRef`。无模板计划下新增的内置步骤会自动初始化看板默认任务设置；若包含 `auto_domain` 或 `auto_boss` 步骤，提交前应确认玩家已在看板或关联配置中选定具体秘境或首领名称。
 2. 用 `get_plan` 读取计划及 `planRevision`。用 `import_plan` 单向导入模板，或用 `save_plan` 保存整份有序列表。首次保存带 `expectedPlanRevision=0`，后续带读回的修订号，并保留已有步骤 ID。参数来源可读，步骤参数覆盖暂未接通。
 3. 用 `preflight_plan` 检查资产和权限。按玩家要求用 `submit_plan` 提交指定版本，然后用 `get_run` 和 `stop_run` 按运行号查询或停止。换会话后用 `list_runs(planId)` 找回记录。

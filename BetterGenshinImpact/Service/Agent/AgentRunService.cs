@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -27,6 +28,7 @@ using BetterGenshinImpact.GameTask.AutoStygianOnslaught;
 using BetterGenshinImpact.GameTask.AutoWood;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Service.Instance;
 using Microsoft.Extensions.Logging;
@@ -100,6 +102,8 @@ public sealed partial class AgentRunService
     private readonly Func<string> _getInstallRoot;
     private readonly SemaphoreSlim _taskSemaphore;
     private readonly Func<AgentRunExecutionContext, CancellationToken, Task> _executor;
+    private readonly Func<string, SavedAccountTarget?, CancellationToken, Task<int>> _accountExecutor;
+    private readonly bool _prepareAccountRuntime;
     private readonly bool _useGlobalCancellationContext;
     private readonly int _hostProcessId;
     private readonly Dictionary<string, AgentRunSnapshot> _runsById = new(StringComparer.Ordinal);
@@ -126,7 +130,8 @@ public sealed partial class AgentRunService
         int? hostProcessId = null,
         IGameUidVerifier? uidVerifier = null,
         Func<AgentPlanStep, CancellationToken, Task>? planStepExecutor = null,
-        Func<Core.Script.Group.ScriptGroupProject, CancellationToken, Task>? planProjectExecutor = null)
+        Func<Core.Script.Group.ScriptGroupProject, CancellationToken, Task>? planProjectExecutor = null,
+        Func<string, SavedAccountTarget?, CancellationToken, Task<int>>? accountExecutor = null)
     {
         _getInstallRoot = getInstallRoot ?? (() => Global.StartUpPath);
         _taskSemaphore = taskSemaphore ?? TaskControl.TaskSemaphore;
@@ -134,6 +139,10 @@ public sealed partial class AgentRunService
         _planStepExecutor = planStepExecutor;
         _planProjectExecutor = planProjectExecutor;
         _executor = executor ?? ExecuteProductionTaskAsync;
+        _prepareAccountRuntime = accountExecutor is null;
+        _accountExecutor = accountExecutor ?? ((runId, target, ct) => target is null
+            ? new MainUiGameUidVerifier().ReadAsync(ct)
+            : new SavedAccountSwitchTask(runId, target.Uid).SwitchAsync(target, ct));
         _useGlobalCancellationContext = useGlobalCancellationContext ?? (executor is null);
         _hostProcessId = hostProcessId ?? Environment.ProcessId;
     }
@@ -165,14 +174,26 @@ public sealed partial class AgentRunService
     }
 
     internal AgentSubmitRunOutcome SubmitPlan(string planId, string? requestId, long revision, AllConfig config,
-        Func<FrozenPlan> freeze) => SubmitCore(null, planId, freeze, revision, null, requestId, config);
+        bool switchAccount, Func<FrozenPlan> freeze) =>
+        SubmitCore(null, planId, freeze, revision, null, requestId, config, switchAccount: switchAccount);
+
+    internal AgentSubmitRunOutcome SubmitPlanBatch(AgentPlanBatchEntry[] entries, bool continueOnError, string? requestId,
+        long revision, AllConfig config, Func<FrozenPlanBatch> freeze) =>
+        SubmitCore(null, null, null, revision, null, requestId, config, batch: new(entries, continueOnError, freeze));
+
+    internal AgentSubmitRunOutcome SubmitAccountIdentity(string? uid, string? requestId, long revision,
+        AllConfig config, Func<SavedAccountTarget>? captureTarget = null) =>
+        SubmitCore(null, null, null, revision, null, requestId, config, new AccountIdentityRequest(uid, captureTarget));
 
     private AgentSubmitRunOutcome SubmitCore(RunnableTaskDefinition? definition, string? planId, Func<FrozenPlan>? freeze,
-        long currentConfigRevision, long? expectedRevision, string? clientRequestId, AllConfig? frozenConfig)
+        long currentConfigRevision, long? expectedRevision, string? clientRequestId, AllConfig? frozenConfig,
+        AccountIdentityRequest? identity = null, bool switchAccount = false, PlanBatchRequest? batch = null)
     {
-        var taskId = definition?.Id ?? "account_plan";
-        var taskName = definition?.Name ?? $"账号计划 {planId}";
-        var kind = planId == null ? "solo_task" : "account_plan";
+        var taskId = definition?.Id ?? identity?.TaskId ?? (batch is null ? "account_plan" : "account_plan_batch");
+        var taskName = definition?.Name ?? identity?.TaskName ??
+            (batch is null ? $"账号计划 {planId}" : $"多账号计划批次（{batch.Entries.Length} 个账号）");
+        var kind = batch is not null ? "account_plan_batch" : identity is not null ? "account_identity" :
+            planId is null ? "solo_task" : "account_plan";
         ActiveRunHandle? handleToLaunch = null;
         AgentRunSnapshot? createdSnapshot = null;
 
@@ -185,7 +206,10 @@ public sealed partial class AgentRunService
                 && _runIdByClientRequestId.TryGetValue(clientRequestId, out var existingRunId)
                 && _runsById.TryGetValue(existingRunId, out var existingSnapshot))
             {
-                if (existingSnapshot.RunKind != kind || existingSnapshot.TaskId != taskId || existingSnapshot.PlanId != planId)
+                if (existingSnapshot.RunKind != kind || existingSnapshot.TaskId != taskId || existingSnapshot.PlanId != planId ||
+                    (identity is not null && existingSnapshot.Uid != identity.Uid) ||
+                    (planId is not null && existingSnapshot.SwitchAccount.GetValueOrDefault() != switchAccount) ||
+                    (batch is not null && !batch.Matches(existingSnapshot)))
                 {
                     return AgentSubmitRunOutcome.Fail(
                         "client_request_id_conflict",
@@ -229,9 +253,13 @@ public sealed partial class AgentRunService
             }
 
             FrozenPlan? frozenPlan;
+            FrozenPlanBatch? frozenBatch;
+            SavedAccountTarget? savedAccount;
             try
             {
                 frozenPlan = freeze?.Invoke();
+                frozenBatch = batch?.Freeze();
+                savedAccount = identity?.CaptureTarget?.Invoke();
             }
             catch
             {
@@ -245,16 +273,17 @@ public sealed partial class AgentRunService
             {
                 RunId = runId,
                 RunKind = kind,
-                Uid = frozenPlan?.Plan.Uid,
+                Uid = frozenPlan?.Plan.Uid ?? identity?.Uid,
                 Day = frozenPlan?.Plan.Day,
                 PlanId = planId,
                 PlanRevision = frozenPlan?.Plan.PlanRevision,
                 TemplateName = frozenPlan?.Plan.TemplateName,
                 Assets = frozenPlan?.Assets,
-                Steps = frozenPlan?.Plan.Steps.Select((s, i) => new AgentRunStepSnapshot(s.StepId, i + 1,
-                    s.DriverType, s.EntryRef, s.DisplayName, s.Enabled,
-                    !s.Enabled ? "skipped_disabled" : i < frozenPlan.StartIndex ? "skipped_before_start" : "pending",
-                    s.ParameterSource)).ToArray(),
+                Steps = frozenPlan is null ? null : CreatePlanSteps(frozenPlan),
+                SwitchAccount = planId is null ? null : switchAccount,
+                ContinueOnError = frozenBatch?.ContinueOnError,
+                Accounts = frozenBatch?.Plans.Select(item => new AgentAccountRunSnapshot(item.Plan.Uid, item.Plan.Day,
+                    item.Plan.PlanRevision, item.Assets, CreatePlanSteps(item))).ToArray(),
                 ClientRequestId = clientRequestId,
                 TaskId = taskId,
                 TaskName = taskName,
@@ -284,7 +313,8 @@ public sealed partial class AgentRunService
                 _runIdByClientRequestId[clientRequestId] = runId;
             }
 
-            handleToLaunch = new ActiveRunHandle(runId, definition, createdSnapshot, runsDir, frozenConfig, frozenPlan);
+            handleToLaunch = new ActiveRunHandle(runId, definition, createdSnapshot, runsDir, frozenConfig,
+                frozenPlan, frozenBatch, savedAccount);
             _activeRun = handleToLaunch;
             handleToLaunch.CompletionTask = Task.Run(() => ExecuteRunCoreAsync(handleToLaunch));
         }
@@ -414,6 +444,7 @@ public sealed partial class AgentRunService
     {
         string terminalState = AgentRunStates.Succeeded;
         string? errorCode = null;
+        string? observedUid = null;
         string? message = $"任务「{handle.InitialSnapshot.TaskName}」执行完成。";
         CancellationTokenRegistration globalCancelReg = default;
 
@@ -453,6 +484,19 @@ public sealed partial class AgentRunService
                     if (GetRun(handle.RunId)?.Steps?.All(step => step.State.StartsWith("skipped", StringComparison.Ordinal)) == true)
                         message = "本次计划没有实际执行的步骤，请查看跳过原因。";
                 }
+                else if (handle.Batch is { } batch)
+                {
+                    await ExecuteBatchAsync(handle, batch, handle.Cts.Token).ConfigureAwait(false);
+                }
+                else if (handle.InitialSnapshot.RunKind == "account_identity")
+                {
+                    var setup = handle.FrozenConfig ?? throw new AgentTaskFailureException("config_snapshot_missing", "缺少运行配置快照。");
+                    var uid = await ExecuteAccountIdentityAsync(handle, setup).ConfigureAwait(false);
+                    observedUid = uid.ToString(CultureInfo.InvariantCulture);
+                    if (handle.InitialSnapshot.Uid is { } expected && expected != observedUid)
+                        throw new AgentTaskFailureException("uid_mismatch", $"当前游戏 UID {observedUid} 与目标 {expected} 不一致。");
+                    message = $"已核验当前游戏 UID {observedUid}。";
+                }
                 else
                 {
                     var context = new AgentRunExecutionContext(handle.RunId, handle.Definition!.Id, handle.Definition.Name,
@@ -480,7 +524,7 @@ public sealed partial class AgentRunService
                 errorCode = "cancelled";
                 message = "任务已取消。";
             }
-            else if (ex is OperationCanceledException && handle.Plan is null)
+            else if (ex is OperationCanceledException && handle.Plan is null && handle.Batch is null)
             {
                 // Solo tasks keep the historical cancelled mapping for ambient OCE.
                 terminalState = AgentRunStates.Cancelled;
@@ -551,7 +595,8 @@ public sealed partial class AgentRunService
 
             lock (_sync)
             {
-                if (terminalState == AgentRunStates.Succeeded && handle.Plan is not null &&
+                if (terminalState == AgentRunStates.Succeeded &&
+                    (handle.Plan is not null || handle.Batch is not null || handle.InitialSnapshot.RunKind == "account_identity") &&
                     IsPlanRunCancelled(handle, handle.Cts.Token))
                 {
                     terminalState = AgentRunStates.Cancelled;
@@ -560,12 +605,15 @@ public sealed partial class AgentRunService
                 }
 
                 var previous = _runsById.GetValueOrDefault(handle.RunId, handle.InitialSnapshot);
+                var interrupted = terminalState == AgentRunStates.Cancelled ? "cancelled" : "interrupted";
                 var completed = previous with
                 {
-                    Steps = FinishSteps(previous, terminalState == AgentRunStates.Cancelled ? "cancelled" : "interrupted"),
+                    Steps = FinishSteps(previous.Steps, interrupted),
+                    Accounts = FinishBatchAccounts(previous.Accounts, interrupted, errorCode, message),
                     State = terminalState,
                     EndedAt = DateTimeOffset.Now,
                     ErrorCode = errorCode,
+                    ObservedUid = observedUid ?? previous.ObservedUid,
                     Message = message
                 };
 
@@ -573,11 +621,8 @@ public sealed partial class AgentRunService
                 // 保证观察到 busy=false 时记录必为终态，且观察到终态后立即提交下一任务不会误触 task_busy。
                 TryPersistRunBestEffort(handle.RunsDirectory, completed);
                 _runsById[handle.RunId] = completed;
-                if (completed.State == AgentRunStates.Succeeded && handle.Plan?.ClearStartOnSuccess is { } clearStart)
-                {
-                    try { clearStart(); }
-                    catch (Exception ex) { Serilog.Log.Warning(ex, "计划结束后清除起点标记失败 {RunId}", handle.RunId); }
-                }
+                if (completed.State == AgentRunStates.Succeeded && handle.Plan is { } completedPlan)
+                    ClearPlanStart(handle, completedPlan);
 
                 if (ReferenceEquals(_activeRun, handle))
                 {
@@ -639,26 +684,57 @@ public sealed partial class AgentRunService
         }
     }
 
+    private async Task<int> ExecuteAccountIdentityAsync(ActiveRunHandle handle, AllConfig setup)
+    {
+        var ct = handle.Cts.Token;
+        TaskRunner? runner = null;
+        try
+        {
+            if (_prepareAccountRuntime)
+            {
+                await EnsureGameRuntimeReadyAsync(setup, false, ct, existingWin32GameOnly: true).ConfigureAwait(false);
+                if (handle.SavedAccount is not null)
+                {
+                    runner = new TaskRunner();
+                    runner.Init();
+                }
+            }
+            return await _accountExecutor(handle.RunId, handle.SavedAccount, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { runner?.End(); }
+            catch (Exception ex) { Serilog.Log.Warning(ex, "账号切换结束时清理失败 {RunId}", handle.RunId); }
+        }
+    }
+
     private static async Task EnsureGameRuntimeReadyAsync(
         AllConfig config,
         bool waitForMainUi,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool existingWin32GameOnly = false,
+        bool requireWin32Game = false)
     {
         var gameRuntimeService = App.GetService<GameRuntimeService>()
                                  ?? throw new AgentTaskFailureException("runtime_unavailable", "游戏运行环境服务尚未初始化。");
 
         var requiresWin32Foreground = gameRuntimeService.Kind == GameRuntimeKind.Win32Window;
+        if ((existingWin32GameOnly || requireWin32Game) && !requiresWin32Foreground)
+            throw new AgentTaskFailureException("account_game_unsupported", "账号操作仅支持官服原神 Windows 客户端。");
         var initialWindow = requiresWin32Foreground ? SystemControl.GetForegroundWindowHandle() : IntPtr.Zero;
         var foregroundAtStart = requiresWin32Foreground ? SystemControl.GetActiveByProcess() : null;
 
         if (!gameRuntimeService.IsRunning)
         {
+            nint attachedWindow = IntPtr.Zero;
             // 先做无弹窗前置检查，避免 Win32RuntimeProvider 在无人值守/AI 调用时弹出模态 MessageBox 阻塞线程。
             if (gameRuntimeService.Kind == GameRuntimeKind.Win32Window)
             {
                 var hWnd = SystemControl.FindGenshinImpactHandle();
                 if (hWnd == IntPtr.Zero)
                 {
+                    if (existingWin32GameOnly)
+                        throw new AgentTaskFailureException("account_game_not_running", "原神窗口已关闭。");
                     if (!config.GenshinStartConfig.LinkedStartEnabled)
                     {
                         throw new AgentTaskFailureException(
@@ -674,9 +750,10 @@ public sealed partial class AgentRunService
                             "已开启联动启动原神，但尚未配置有效的原神安装路径。");
                     }
                 }
+                if (existingWin32GameOnly) attachedWindow = hWnd;
             }
 
-            var started = await gameRuntimeService.StartAsync(cancellationToken).ConfigureAwait(false);
+            var started = await gameRuntimeService.StartAsync(cancellationToken, attachedWindow).ConfigureAwait(false);
             if (!started || !gameRuntimeService.IsRunning || !TaskContext.Instance().IsInitialized)
             {
                 throw new AgentTaskFailureException("capture_start_failed", "未能启动原神窗口截图器。");
@@ -834,7 +911,8 @@ public sealed partial class AgentRunService
             {
                 snapshot = snapshot with
                 {
-                    Steps = FinishSteps(snapshot, "interrupted"),
+                    Steps = FinishSteps(snapshot.Steps, "interrupted"),
+                    Accounts = FinishBatchAccounts(snapshot.Accounts, "interrupted", "host_restarted", "BetterGI 进程在批次完成前已退出。"),
                     State = AgentRunStates.Failed,
                     EndedAt = DateTimeOffset.Now,
                     ErrorCode = "host_restarted",
@@ -1175,9 +1253,11 @@ public sealed partial class AgentRunService
         RunnableTaskDefinition? definition,
         AgentRunSnapshot initialSnapshot,
         string runsDirectory,
-        AllConfig? frozenConfig, FrozenPlan? plan)
+        AllConfig? frozenConfig, FrozenPlan? plan, FrozenPlanBatch? batch, SavedAccountTarget? savedAccount)
     {
         public FrozenPlan? Plan { get; } = plan;
+        public FrozenPlanBatch? Batch { get; } = batch;
+        public SavedAccountTarget? SavedAccount { get; } = savedAccount;
         public string RunId { get; } = runId;
 
         public RunnableTaskDefinition? Definition { get; } = definition;
@@ -1230,6 +1310,19 @@ public sealed partial class AgentRunService
             {
             }
         }
+    }
+
+    private sealed record AccountIdentityRequest(string? Uid, Func<SavedAccountTarget>? CaptureTarget)
+    {
+        public string TaskId => CaptureTarget is null ? "verify_account" : "switch_account";
+        public string TaskName => CaptureTarget is null ? "核验当前账号" : $"切换至账号 {Uid}";
+    }
+
+    private sealed record PlanBatchRequest(AgentPlanBatchEntry[] Entries, bool ContinueOnError, Func<FrozenPlanBatch> Freeze)
+    {
+        internal bool Matches(AgentRunSnapshot snapshot) =>
+            snapshot.ContinueOnError == ContinueOnError && snapshot.Accounts is { } accounts &&
+            Entries.SequenceEqual(accounts.Select(account => new AgentPlanBatchEntry(account.Uid, account.Day, account.PlanRevision)));
     }
 }
 

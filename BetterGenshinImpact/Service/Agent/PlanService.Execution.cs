@@ -17,33 +17,65 @@ internal sealed record FrozenPlan(AgentAccountPlan Plan, OneDragonFlowConfig? Te
 {
     internal Func<string, string, string, bool>? SaveBossProgress { get; init; }
     internal Action? ClearStartOnSuccess { get; init; }
+    internal SavedAccountTarget? SwitchTarget { get; init; }
 }
 
 internal sealed record PlanScriptSource(string ProjectPath, string ManifestJson, string MainCode);
+internal sealed record FrozenPlanBatch(FrozenPlan[] Plans, bool ContinueOnError);
 
 public sealed partial class PlanService
 {
     internal AgentSubmitRunOutcome Submit(AgentRunService runs, string uid, string? day, long expected,
+        string? requestId, AllConfig config, long revision, bool switchAccount = false)
+    {
+        var date = Day(day);
+        return runs.SubmitPlan($"{Uid(uid)}/{date}", requestId, revision, config, switchAccount, () =>
+        {
+            lock (_sync) return FreezeForRun(uid, date, expected, switchAccount);
+        });
+    }
+
+    internal AgentSubmitRunOutcome SubmitBatch(AgentRunService runs, AgentPlanBatchEntry[] entries, bool continueOnError,
         string? requestId, AllConfig config, long revision)
     {
-        lock (_sync)
+        if (entries.Length is < 2 or > 10)
+            throw new PlanException("invalid_plan_batch", "每个批次需要 2 至 10 个账号计划。");
+        var today = Day(null);
+        var normalized = entries.Select(entry => new AgentPlanBatchEntry(Uid(entry.Uid), Day(entry.Day ?? today),
+            entry.ExpectedPlanRevision)).ToArray();
+        if (normalized.Select(entry => entry.Uid).Distinct(StringComparer.Ordinal).Count() != normalized.Length)
+            throw new PlanException("duplicate_batch_account", "一个批次内每个 UID 只能出现一次。");
+
+        return runs.SubmitPlanBatch(normalized, continueOnError, requestId, revision, config, () =>
         {
-            var date = Day(day);
-            return runs.SubmitPlan($"{Uid(uid)}/{date}", requestId, revision, config, () =>
+            lock (_sync)
             {
-                var plan = Get(uid, date);
-                CheckRevision(plan, expected);
-                var frozen = Freeze(plan);
-                return frozen with
+                return new FrozenPlanBatch(normalized.Select(entry =>
                 {
-                    SaveBossProgress = (stepId, previous, updated) =>
-                        TrySaveBossProgress(frozen.Plan, stepId, previous, updated),
-                    ClearStartOnSuccess = frozen.StartIndex > 0 && frozen.Plan.OfflineNextStepId is { } startId
-                        ? () => TryClearOfflineStart(frozen.Plan, startId)
-                        : null
-                };
-            });
-        }
+                    try { return FreezeForRun(entry.Uid, entry.Day!, entry.ExpectedPlanRevision, switchAccount: true); }
+                    catch (PlanException ex)
+                    {
+                        throw new PlanException(ex.Code, $"账号 {entry.Uid}：{ex.Message}", new { entry.Uid, ex.Details });
+                    }
+                }).ToArray(), continueOnError);
+            }
+        });
+    }
+
+    private FrozenPlan FreezeForRun(string uid, string day, long expected, bool switchAccount)
+    {
+        var plan = Get(uid, day);
+        CheckRevision(plan, expected);
+        var frozen = Freeze(plan);
+        return frozen with
+        {
+            SaveBossProgress = (stepId, previous, updated) =>
+                TrySaveBossProgress(frozen.Plan, stepId, previous, updated),
+            ClearStartOnSuccess = frozen.StartIndex > 0 && frozen.Plan.OfflineNextStepId is { } startId
+                ? () => TryClearOfflineStart(frozen.Plan, startId)
+                : null,
+            SwitchTarget = switchAccount ? GetSwitchTarget(uid) : null
+        };
     }
 
     internal bool TryClearOfflineStart(AgentAccountPlan plan, string consumedStartId)
@@ -95,9 +127,13 @@ public sealed partial class PlanService
         return true;
     }
 
-    internal FrozenPlan Preflight(string uid, string? day)
+    internal FrozenPlan Preflight(string uid, string? day, bool switchAccount = false)
     {
-        lock (_sync) return Freeze(Get(uid, day));
+        lock (_sync)
+        {
+            var frozen = Freeze(Get(uid, day));
+            return switchAccount ? frozen with { SwitchTarget = GetSwitchTarget(uid) } : frozen;
+        }
     }
 
     private bool IsPlanScriptGroup(string name)

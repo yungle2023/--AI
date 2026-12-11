@@ -40,6 +40,13 @@ internal sealed class MainUiGameUidVerifier(Func<int> sample) : IGameUidVerifier
 
     public async Task VerifyAsync(string uid, CancellationToken ct)
     {
+        var value = await ReadAsync(ct).ConfigureAwait(false);
+        if (value.ToString(CultureInfo.InvariantCulture) != uid)
+            throw new AgentTaskFailureException("uid_mismatch", $"当前游戏 UID {value} 与计划 {uid} 不一致。");
+    }
+
+    internal async Task<int> ReadAsync(CancellationToken ct)
+    {
         var timer = Stopwatch.StartNew();
         int previous = 0;
         while (timer.Elapsed < TimeSpan.FromSeconds(2))
@@ -48,9 +55,7 @@ internal sealed class MainUiGameUidVerifier(Func<int> sample) : IGameUidVerifier
             var value = sample();
             if (value > 0 && value == previous && timer.Elapsed <= TimeSpan.FromSeconds(2))
             {
-                if (value.ToString(CultureInfo.InvariantCulture) != uid)
-                    throw new AgentTaskFailureException("uid_mismatch", $"当前游戏 UID {value} 与计划 {uid} 不一致。");
-                return;
+                return value;
             }
             previous = value;
             if (timer.Elapsed + TimeSpan.FromMilliseconds(300) >= TimeSpan.FromSeconds(2)) break;

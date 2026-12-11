@@ -2,6 +2,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Input.Backends.Win32;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask.Runtime.WebPage;
+using BetterGenshinImpact.GameTask.Runtime.Win32;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Windows;
@@ -94,13 +95,13 @@ public sealed class GameRuntimeService
     /// 获取期间收到停止请求时，获取完成后不再绑定（网页版可关闭宿主窗口来结束等待）。
     /// 绑定过程中抛出的异常（例如分辨率不合规）会在回滚后继续向上抛出，与改造前一致
     /// </summary>
-    public Task<bool> StartAsync(CancellationToken ct = default)
+    public Task<bool> StartAsync(CancellationToken ct = default, nint existingWin32Window = 0)
     {
         var stopVersion = Interlocked.Read(ref _stopVersion);
         var uiDispatcher = Application.Current.Dispatcher;
         return uiDispatcher.CheckAccess()
-            ? StartCoreAsync(ct, stopVersion)
-            : uiDispatcher.InvokeAsync(() => StartCoreAsync(ct, stopVersion)).Task.Unwrap();
+            ? StartCoreAsync(ct, stopVersion, existingWin32Window)
+            : uiDispatcher.InvokeAsync(() => StartCoreAsync(ct, stopVersion, existingWin32Window)).Task.Unwrap();
     }
 
     /// <summary>
@@ -185,7 +186,7 @@ public sealed class GameRuntimeService
     /// </summary>
     public void CloseGame() => _provider.CloseGame();
 
-    private async Task<bool> StartCoreAsync(CancellationToken ct, long stopVersion)
+    private async Task<bool> StartCoreAsync(CancellationToken ct, long stopVersion, nint existingWin32Window)
     {
         await _stopTask.WaitAsync(ct);
         await _startLock.WaitAsync(ct);
@@ -211,7 +212,10 @@ public sealed class GameRuntimeService
             SetStarting(true);
             try
             {
-                runtime = await _provider.AcquireAsync(ct);
+                ct.ThrowIfCancellationRequested();
+                runtime = existingWin32Window == 0
+                    ? await _provider.AcquireAsync(ct)
+                    : (_provider as Win32RuntimeProvider)?.AttachTo(existingWin32Window);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

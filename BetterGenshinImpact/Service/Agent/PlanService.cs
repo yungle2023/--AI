@@ -122,21 +122,80 @@ public sealed partial class PlanService
         return accounts;
     }
 
-    private bool RegisterAccountNoLock(string uid, string? note)
+    private bool RegisterAccountNoLock(string uid, string? note, string? savedAccountText = null, string[]? ocrAliases = null)
     {
         Uid(uid);
         var accounts = Accounts();
-        if (accounts.TryGetValue(uid, out var old) && (note is null || old.Note == note)) return false;
-        accounts[uid] = new PlanAccountRecord { Note = note };
+        var old = accounts.GetValueOrDefault(uid);
+        var savedText = savedAccountText is null ? old?.SavedAccountText : CleanSavedLabel(savedAccountText);
+        var aliases = ocrAliases?.Select(CleanSavedLabel).OfType<string>().DistinctBy(SavedAccountKey).ToArray()
+            ?? (savedText is null ? [] : old?.OcrAliases ?? []);
+        if (savedText is null && aliases.Length > 0)
+            throw new PlanException("saved_account_label_required", "请先填写游戏登录列表里显示的账号。");
+        var next = new PlanAccountRecord
+        {
+            Note = note is null ? old?.Note : string.IsNullOrWhiteSpace(note) ? null : note,
+            SavedAccountText = savedText,
+            OcrAliases = aliases
+        };
+        if (old is not null && old.Note == next.Note && old.SavedAccountText == next.SavedAccountText &&
+            old.OcrAliases.SequenceEqual(next.OcrAliases)) return false;
+
+        accounts[uid] = next;
+        if (savedAccountText is not null || ocrAliases is not null) ValidateSavedAccountLabels(accounts);
         AgentRunService.WriteJsonAtomically(AccountsPath, accounts);
         return true;
     }
 
-    internal void Register(string uid, string? note = null)
+    internal void Register(string uid, string? note = null, string? savedAccountText = null, string[]? ocrAliases = null)
     {
         bool registered;
-        lock (_sync) registered = RegisterAccountNoLock(uid, note);
+        lock (_sync) registered = RegisterAccountNoLock(uid, note, savedAccountText, ocrAliases);
         if (registered) AccountRegistered?.Invoke();
+    }
+
+    internal SavedAccountTarget GetSwitchTarget(string uid)
+    {
+        Uid(uid);
+        lock (_sync)
+        {
+            var accounts = Accounts();
+            if (!accounts.TryGetValue(uid, out var account) || string.IsNullOrEmpty(account.SavedAccountText))
+                throw new PlanException("saved_account_label_required", "请先为该 UID 设置游戏登录列表里的账号显示文字。");
+            ValidateSavedAccountLabels(accounts);
+            return new SavedAccountTarget(uid, Labels(account).ToHashSet(StringComparer.Ordinal),
+                accounts.Values.SelectMany(Labels).ToHashSet(StringComparer.Ordinal),
+                accounts.Keys.ToHashSet(StringComparer.Ordinal));
+        }
+    }
+
+    internal static string SavedAccountKey(string text) =>
+        string.Concat(text.Where(c => !char.IsWhiteSpace(c) && c is not ('*' or '＊'))).ToLowerInvariant();
+
+    private static string? CleanSavedLabel(string text)
+    {
+        var value = text.Trim();
+        if (value.Length == 0) return null;
+        if (value.Length > 128 || value.Any(char.IsControl) || SavedAccountKey(value).Length == 0)
+            throw new PlanException("invalid_saved_account_label", "登录账号显示文字与 OCR 别名须为 1 至 128 个字符，且包含可区分的字符。");
+        return value;
+    }
+
+    private static IEnumerable<string> Labels(PlanAccountRecord account) =>
+        account.SavedAccountText is { Length: > 0 } label
+            ? account.OcrAliases.Prepend(label).Select(SavedAccountKey).Distinct(StringComparer.Ordinal)
+            : [];
+
+    private static void ValidateSavedAccountLabels(SortedDictionary<string, PlanAccountRecord> accounts)
+    {
+        var labels = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var label in accounts.Values.SelectMany(Labels))
+        {
+            if (label.Length == 0)
+                throw new PlanException("invalid_saved_account_label", "登录账号显示文字与 OCR 别名须包含可区分的字符。");
+            if (!labels.Add(label))
+                throw new PlanException("saved_account_label_conflict", "不同 UID 的登录账号显示文字或 OCR 别名重复。");
+        }
     }
 
     internal (string Uid, string? Note)[] AccountRoster()
@@ -408,9 +467,13 @@ public sealed partial class PlanService
 [JsonConverter(typeof(PlanAccountRecordJsonConverter))]
 internal sealed class PlanAccountRecord
 {
-    [JsonProperty("note")] public string? Note { get; set; }
-
+    public string? Note { get; init; }
+    public string? SavedAccountText { get; init; }
+    public string[] OcrAliases { get; init; } = [];
 }
+
+internal sealed record SavedAccountTarget(string Uid, IReadOnlySet<string> Labels,
+    IReadOnlySet<string> KnownLabels, IReadOnlySet<string> RegisteredUids);
 
 internal sealed class PlanAccountRecordJsonConverter : JsonConverter<PlanAccountRecord>
 {
@@ -423,7 +486,10 @@ internal sealed class PlanAccountRecordJsonConverter : JsonConverter<PlanAccount
         var obj = JObject.Load(reader);
         return new PlanAccountRecord
         {
-            Note = (string?)obj["note"] ?? (string?)obj["Note"]
+            Note = (string?)obj.GetValue("note", StringComparison.OrdinalIgnoreCase),
+            SavedAccountText = (string?)obj.GetValue("savedAccountText", StringComparison.OrdinalIgnoreCase),
+            OcrAliases = obj.GetValue("ocrAliases", StringComparison.OrdinalIgnoreCase) is JArray aliases
+                ? aliases.Values<string>().OfType<string>().ToArray() : []
         };
     }
 
@@ -432,6 +498,16 @@ internal sealed class PlanAccountRecordJsonConverter : JsonConverter<PlanAccount
         writer.WriteStartObject();
         writer.WritePropertyName("note");
         writer.WriteValue(value?.Note);
+        if (value?.SavedAccountText is { } label)
+        {
+            writer.WritePropertyName("savedAccountText");
+            writer.WriteValue(label);
+            if (value.OcrAliases.Length > 0)
+            {
+                writer.WritePropertyName("ocrAliases");
+                serializer.Serialize(writer, value.OcrAliases);
+            }
+        }
         writer.WriteEndObject();
     }
 }

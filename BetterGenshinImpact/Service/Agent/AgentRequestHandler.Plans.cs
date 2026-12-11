@@ -26,27 +26,79 @@ internal sealed partial class AgentRequestHandler
             var operation = request.Operation;
             if ((operation is AgentOperations.SavePlan or AgentOperations.ImportPlan) && !AllowWrite)
                 return InstanceIpcEnvelope.Failure(request, "agent_write_denied", "玩家已关闭外部 AI 写入权限。");
-            if (operation == AgentOperations.SubmitPlan && !AllowExecute)
+            if ((operation is AgentOperations.SubmitPlan or AgentOperations.SubmitPlanBatch or
+                AgentOperations.VerifyAccount or AgentOperations.SwitchAccount) && !AllowExecute)
                 return InstanceIpcEnvelope.Failure(request, "agent_execute_denied", "玩家已关闭外部 AI 启动权限。");
 
             var data = request.Data as JObject ?? new JObject();
-            string? ReadString(string key, string errorCode = "invalid_argument")
+            string? ReadString(string key, string errorCode = "invalid_argument", JObject? source = null)
             {
-                var token = data[key];
+                var token = (source ?? data)[key];
                 if (token is null || token.Type == JTokenType.Null) return null;
                 return token.Type == JTokenType.String ? (string?)token : throw new PlanException(errorCode, $"{key} 必须为字符串。");
             }
-            long ReadNumber(string key, string code, long? defaultValue = null)
+            long ReadNumber(string key, string code, long? defaultValue = null, JObject? source = null)
             {
-                var token = data[key];
+                var token = (source ?? data)[key];
                 if ((token is null || token.Type == JTokenType.Null) && defaultValue is long missing) return missing;
                 if (token?.Type == JTokenType.Integer && long.TryParse(token.ToString(Formatting.None),
                         NumberStyles.None, CultureInfo.InvariantCulture, out var value)) return value;
                 throw new PlanException(code, $"{key} 必须为非负整数。");
             }
 
+            bool ReadFlag(string key) => data[key] switch
+            {
+                null or { Type: JTokenType.Null } => false,
+                { Type: JTokenType.Boolean } token => (bool)token,
+                _ => throw new PlanException("invalid_argument", $"{key} 必须为布尔值。")
+            };
+
+            string? ReadRequestId() =>
+                AgentRunService.TryNormalizeClientRequestId(ReadString("clientRequestId", "invalid_client_request_id"), out var id)
+                    ? id : throw new PlanException("invalid_client_request_id", "clientRequestId 必须为不超过 128 个字符的单行字符串。");
+
+            InstanceIpcEnvelope RunReport(AgentSubmitRunOutcome outcome, long currentRevision)
+            {
+                var report = new AgentRunOperationReport { Success = outcome.Success, Run = outcome.Snapshot,
+                    CurrentRevision = currentRevision, ErrorCode = outcome.ErrorCode, ErrorMessage = outcome.ErrorMessage };
+                return outcome.Success ? InstanceIpcEnvelope.Response(request, report) :
+                    InstanceIpcEnvelope.Failure(request, outcome.ErrorCode!, outcome.ErrorMessage!, report);
+            }
+
             try
             {
+                if (operation is AgentOperations.VerifyAccount or AgentOperations.SwitchAccount)
+                {
+                    var expectedUid = ReadString("uid", "invalid_uid");
+                    if (expectedUid is not null || operation == AgentOperations.SwitchAccount)
+                        expectedUid = PlanService.Uid(expectedUid);
+                    if (_configService is null) throw new PlanException("not_ready", "BetterGI 配置服务尚未就绪。");
+                    var (accountConfig, accountRevision) = _configService.CaptureFrozenConfig();
+                    Func<SavedAccountTarget>? target = operation == AgentOperations.SwitchAccount
+                        ? () => _plans.GetSwitchTarget(expectedUid!)
+                        : null;
+                    return RunReport(_runService.SubmitAccountIdentity(expectedUid, ReadRequestId(), accountRevision, accountConfig, target),
+                        accountRevision);
+                }
+
+                if (operation == AgentOperations.SubmitPlanBatch)
+                {
+                    if (data["plans"] is not JArray { Count: >= 2 and <= 10 } batchItems)
+                        throw new PlanException("invalid_plan_batch", "plans 必须包含 2 至 10 个账号计划。");
+                    var entries = batchItems.Select(item =>
+                    {
+                        if (item is not JObject body)
+                            throw new PlanException("invalid_plan_batch", "批次内每个计划必须为对象。");
+                        return new AgentPlanBatchEntry(PlanService.Uid(ReadString("uid", "invalid_uid", body)),
+                            ReadString("day", "invalid_day", body),
+                            ReadNumber("expectedPlanRevision", "invalid_plan_revision", source: body));
+                    }).ToArray();
+                    if (_configService is null) throw new PlanException("not_ready", "BetterGI 配置服务尚未就绪。");
+                    var (batchConfig, batchRevision) = _configService.CaptureFrozenConfig();
+                    return RunReport(_plans.SubmitBatch(_runService, entries, ReadFlag("continueOnError"), ReadRequestId(),
+                        batchConfig, batchRevision), batchRevision);
+                }
+
                 switch (operation)
                 {
                     case AgentOperations.ListPlanTemplates:
@@ -60,7 +112,7 @@ internal sealed partial class AgentRequestHandler
                         var limit = ReadNumber("limit", "invalid_limit", 10);
                         if (limit is < 1 or > 50) throw new PlanException("invalid_limit", "limit 应为 1 至 50。");
                         var runs = _runService.ListRuns(planId!, (int)limit).Select(r =>
-                            new { r.RunId, r.PlanId, r.PlanRevision, r.CreatedAt, r.State }).ToArray();
+                            new { r.RunId, r.RunKind, r.PlanId, r.PlanRevision, r.CreatedAt, r.State }).ToArray();
                         return InstanceIpcEnvelope.Response(request, new { runs });
                 }
 
@@ -84,12 +136,13 @@ internal sealed partial class AgentRequestHandler
                 }
                 if (operation == AgentOperations.PreflightPlan)
                 {
-                    var input = _plans.Preflight(uid, day);
+                    var input = _plans.Preflight(uid, day, ReadFlag("switchAccount"));
                     return InstanceIpcEnvelope.Response(request, new
                     {
                         input.Plan.PlanId,
                         input.Plan.PlanRevision,
                         input.Assets,
+                        SwitchAccount = input.SwitchTarget is not null,
                         StartStepId = input.StartIndex > 0 ? input.Plan.Steps[input.StartIndex].StepId : null,
                         SkippedBeforeStartCount = input.Plan.Steps.Take(input.StartIndex).Count(s => s.Enabled),
                         AllowWrite,
@@ -99,7 +152,15 @@ internal sealed partial class AgentRequestHandler
                 if (operation == AgentOperations.SavePlan && data["registerAccount"]?.Type == JTokenType.Boolean &&
                     (bool)data["registerAccount"]! && data["steps"] is null or { Type: JTokenType.Null })
                 {
-                    _plans.Register(uid, ReadString("accountNote"));
+                    var rawAliases = data["ocrAliases"];
+                    string[]? aliases = null;
+                    if (rawAliases is not null && rawAliases.Type != JTokenType.Null)
+                    {
+                        if (rawAliases is not JArray values || values.Any(value => value.Type != JTokenType.String))
+                            throw new PlanException("invalid_account_aliases", "ocrAliases 必须是字符串数组。");
+                        aliases = values.Values<string>().OfType<string>().ToArray();
+                    }
+                    _plans.Register(uid, ReadString("accountNote"), ReadString("savedAccountText"), aliases);
                     return InstanceIpcEnvelope.Response(request, new { uid, registered = true });
                 }
                 var revision = ReadNumber("expectedPlanRevision", "invalid_plan_revision");
@@ -122,15 +183,10 @@ internal sealed partial class AgentRequestHandler
                     return InstanceIpcEnvelope.Response(request, new { plan = SanitizePlanForWire(plan), plan.PlanRevision });
                 }
 
-                if (!AgentRunService.TryNormalizeClientRequestId(ReadString("clientRequestId", "invalid_client_request_id"), out var clientId))
-                    throw new PlanException("invalid_client_request_id", "clientRequestId 必须为不超过 128 个字符的单行字符串。");
                 if (_configService is null) throw new PlanException("not_ready", "BetterGI 配置服务尚未就绪。");
                 var (config, configRevision) = _configService.CaptureFrozenConfig();
-                var outcome = _plans.Submit(_runService, uid, day, revision, clientId, config, configRevision);
-                var report = new AgentRunOperationReport { Success = outcome.Success, Run = outcome.Snapshot,
-                    CurrentRevision = configRevision, ErrorCode = outcome.ErrorCode, ErrorMessage = outcome.ErrorMessage };
-                return outcome.Success ? InstanceIpcEnvelope.Response(request, report) :
-                    InstanceIpcEnvelope.Failure(request, outcome.ErrorCode!, outcome.ErrorMessage!, report);
+                return RunReport(_plans.Submit(_runService, uid, day, revision, ReadRequestId(), config, configRevision,
+                    ReadFlag("switchAccount")), configRevision);
             }
             catch (PlanException ex) { return InstanceIpcEnvelope.Failure(request, ex.Code, ex.Message, ex.Details); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)

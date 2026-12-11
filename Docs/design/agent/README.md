@@ -41,12 +41,14 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 2. 新增 `agent.*` 操作或在响应 DTO 中新增可选字段，**不升** `apiVersion`；
 3. 修改或移除既有字段语义、改变既有操作契约时，才递增 `apiVersion`。
 
-### 已实现操作（14 项 IPC 操作 / 16 项 MCP 工具）
+### 已实现操作（17 项 IPC 操作 / 19 项 MCP 工具）
 - `agent.hello`：返回渠道标识、安装目录、用户目录、产品版本、PID、Session、管道名、启动时间、`apiVersion`、`ready`、`busy`、`agentEnabled`、`allowWrite`、`allowExecute`、`configRevision` 及支持的操作列表（MCP 工具：`get_instance`）。
 - `agent.capabilities`：动态从程序集 `ISoloTask`、`ITaskTrigger` 与 `AllConfig` 配置节生成能力清单，并标注当前允许投递的白名单独立任务（`runnable=true` / `runnableTasks`，MCP 工具：`list_capabilities`）。
 - `agent.getSetting` / `agent.setSetting`：分别通过 MCP 工具 `get_setting` 和 `set_setting` 提供白名单可逆设置读写（受 `AllowWrite` 控制）。
 - `agent.submitRun` / `agent.getRun` / `agent.stopRun`：分别通过 MCP 工具 `submit_run`、`get_run` 和 `stop_run` 提供会话解耦的任务投递、运行状态/历史查询与精确取消；另由桥接暴露两个冷启动工具：`start_app`（仅按免 UAC 授权唤醒 BetterGI 本体并等待就绪，不拉起原神，受 `AgentEnabled` 控制、不受 `AllowExecute` 限制）和 `start_game`（就绪后再投递 `taskId="start_game"` 启动原神与截图器）。
 - `agent.listPlanTemplates` / `agent.getPlan` / `agent.importPlan` / `agent.savePlan` / `agent.preflightPlan` / `agent.submitPlan` / `agent.listRuns`：分别通过 MCP 工具 `list_plan_templates`、`get_plan`、`import_plan`、`save_plan`、`preflight_plan`、`submit_plan` 和 `list_runs` 提供目标看板账号计划的目录发现、读写导入、离线预检、版本绑定投递与按 `planId` 查询运行历史（写入受 `AllowWrite` 控制，投递受 `AllowExecute` 控制）。
+- `agent.verifyAccount` / `agent.switchAccount`：通过 MCP 工具 `verify_account` 和 `switch_account` 投递账号操作，均受 `AllowExecute` 控制，沿用全局任务槽位与独立运行记录。
+- `agent.submitPlanBatch`：通过 `submit_plan_batch` 提交多账号串行计划，使用一个全局任务槽位，分账号持久化计划结果。
 
 ## 4. `configRevision` 语义
 
@@ -93,6 +95,21 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 
 本机快捷方式和旧脚本仍可用 `startOneDragon [配置名]`，它使用原一条龙的配置及执行器。要从命令行或 AI 执行看板保存的安排，请提交该账号与日期的 `submit_plan`。
 - `AllowWrite` 管理外部设置写入、计划导入和计划保存。关闭时写入返回 `agent_write_denied`。本机看板直接读取和操作进程内服务。
+
+## 单账号核验与切换
+
+- 玩家可在目标看板的「账号设置」录入游戏保存登录列表中的显示文字和已确认的 OCR 别名。MCP 可调用 `save_plan(uid, registerAccount=true, savedAccountText?, ocrAliases?)`，省略 `steps`。省略字段时保留现值，显示文字为空字符串时清除绑定，别名为空数组时清除别名。写入受 `AllowWrite` 控制。
+- 显示文字和别名忽略空白、掩码星号与大小写后须在不同 UID 之间唯一。名册仅存 UID、备注、显示文字及别名。
+- `verify_account(uid?, clientRequestId?)` 读取已运行客户端主界面的稳定 UID。省略 `uid` 时读取当前 UID，提供 `uid` 时比较期望值。运行记录的 `observedUid` 是实测值，目标不符返回 `uid_mismatch`。
+- `switch_account(uid, clientRequestId?)` 在已打开的官服 Windows 游戏主界面开始。当前及目标 UID 需已登记，目标需有保存登录显示文字。支持至少 1280×720 的 16:9 画面。切换前核验保留登录记录的单选状态，并在进入目标角色后连续两次读取 UID。认证界面、失焦或无法确认的画面会停止操作。
+- 两个工具均返回运行编号，通过 `get_run` 查终态或 `stop_run` 停止。幂等键绑定操作与目标 UID。
+
+## 计划切号与多账号批次
+
+- `preflight_plan` 和 `submit_plan` 可传 `switchAccount=true`（看板中勾选「执行前可切号」）。预检确认目标账号已配置保存登录显示文字，提交时冻结身份匹配信息。切换成功后执行计划，每个启用步骤开始前仍重新核验 UID。默认使用当前账号。
+- `submit_plan_batch(plans, continueOnError?, clientRequestId?)` 接受 2 至 10 个不同 UID。每项包含 `uid`、`expectedPlanRevision` 和可选的 `day`。全部计划在开跑前一起校验并冻结。当前 UID 在批次内时优先执行，其余按提交顺序执行。
+- 默认遇到失败停止后续账号。`continueOnError=true` 时，仅在当前游戏主界面仍能确认一个已登记 UID 后继续。遇到认证要求、失焦、身份不符或截图器中断时停止批次。
+- `get_run` 读取批次结果，`run.accounts` 含每个计划的修订号、执行顺序、实测 UID、分步状态和错误。已完成的账号保留终态，未开始的账号记为 `not_run`。看板及 `list_runs(planId)` 可查看该账号的结果，返回的运行号指向完整批次。使用 `stop_run` 按批次运行号停止。
 
 ## Windows 启动授权
 

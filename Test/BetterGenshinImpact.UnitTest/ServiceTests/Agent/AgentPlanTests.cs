@@ -805,6 +805,124 @@ public sealed class AgentPlanTests : IDisposable
         Asset($"JsScript/{name}/main.js", "// demo");
     }
 
+    [Fact]
+    public async Task PlanSwitchIsOptionalAndWrongObservedUidBlocksEveryStep()
+    {
+        _plans.Register(Uid, savedAccountText: "T***1");
+        _plans.Save(Uid, Today, 0, [Mail()], "user");
+        using var semaphore = new SemaphoreSlim(1);
+        var switchCount = 0;
+        var stepCount = 0;
+        var runs = new AgentRunService(getInstallRoot: () => _root, taskSemaphore: semaphore,
+            executor: (_, _) => Task.CompletedTask, uidVerifier: new TestVerifier(),
+            planStepExecutor: (_, _) => { stepCount++; return Task.CompletedTask; },
+            accountExecutor: (_, target, _) =>
+            {
+                Assert.Equal(Uid, target!.Uid);
+                switchCount++;
+                return Task.FromResult(123456789);
+            });
+
+        var currentOnly = _plans.Submit(runs, Uid, Today, 1, "current", new(), 1);
+        Assert.Equal("succeeded", (await WaitForPlanEnd(runs, currentOnly)).State);
+        Assert.Equal(0, switchCount);
+
+        var switched = _plans.Submit(runs, Uid, Today, 1, "switch", new(), 1, switchAccount: true);
+        var result = await WaitForPlanEnd(runs, switched);
+        Assert.Equal("failed", result.State);
+        Assert.Equal("uid_mismatch", result.ErrorCode);
+        Assert.Equal("123456789", result.ObservedUid);
+        Assert.Equal("not_run", Assert.Single(result.Steps!).State);
+        Assert.Equal(1, switchCount);
+        Assert.Equal(1, stepCount);
+    }
+
+    [Theory]
+    [InlineData(false, false, "succeeded", "succeeded")]
+    [InlineData(true, false, "batch_stopped", "not_run")]
+    [InlineData(true, true, "batch_account_failed", "succeeded")]
+    public async Task BatchFreezesAllPlansAndRecordsAccountsInOnlineFirstExecutionOrder(
+        bool failFirst, bool continueOnError, string outcome, string laterState)
+    {
+        const string otherUid = "123456789";
+        _plans.Register(Uid, savedAccountText: "T***1");
+        _plans.Register(otherUid, savedAccountText: "T***2");
+        _plans.Save(Uid, Today, 0, [Mail("online")], "user");
+        _plans.Save(otherUid, Today, 0, [Mail("later")], "user");
+        using var semaphore = new SemaphoreSlim(1);
+        var current = int.Parse(Uid);
+        var executed = new List<string>();
+        var runs = new AgentRunService(getInstallRoot: () => _root, taskSemaphore: semaphore,
+            executor: (_, _) => Task.CompletedTask, uidVerifier: new TestVerifier(() => current.ToString()),
+            planStepExecutor: (step, _) =>
+            {
+                executed.Add(step.StepId);
+                if (step.StepId == "online" && failFirst) throw new InvalidOperationException("test failure");
+                return Task.CompletedTask;
+            },
+            accountExecutor: (_, target, _) => Task.FromResult(target is null ? current : current = int.Parse(target.Uid)));
+        AgentPlanBatchEntry[] entries = [new(otherUid, Today, 1), new(Uid, Today, 1)];
+        var stale = Assert.Throws<PlanException>(() => _plans.SubmitBatch(runs,
+            [entries[0] with { ExpectedPlanRevision = 2 }, entries[1]], continueOnError, "stale", new(), 1));
+        Assert.Equal("plan_revision_conflict", stale.Code);
+        Assert.Empty(executed);
+        Assert.False(runs.HasActiveRun);
+
+        var submitted = _plans.SubmitBatch(runs, entries, continueOnError, "batch", new(), 1);
+        var result = await WaitForPlanEnd(runs, submitted);
+        Assert.Equal(outcome, result.ErrorCode ?? result.State);
+        Assert.Equal(failFirst ? "failed" : "succeeded", result.Accounts![1].State);
+        Assert.Equal(Uid, result.Accounts[1].ObservedUid);
+        Assert.Equal(1, result.Accounts[1].ExecutionOrder);
+        Assert.Equal(laterState, result.Accounts[0].State);
+        Assert.Equal(laterState == "not_run" ? ["online"] : new[] { "online", "later" }, executed);
+        Assert.Equal(laterState, runs.ListRuns($"{otherUid}/{Today}", 1).Single().State);
+        Assert.Equal(result.RunId, _plans.SubmitBatch(runs, entries, continueOnError, "batch", new(), 1).Snapshot!.RunId);
+        Assert.Equal("client_request_id_conflict",
+            _plans.SubmitBatch(runs, entries, !continueOnError, "batch", new(), 1).ErrorCode);
+    }
+
+    [Fact]
+    public async Task CancellingBatchDuringSwitchLeavesLaterAccountPendingWorkUnexecuted()
+    {
+        const string otherUid = "123456789";
+        _plans.Register(Uid, savedAccountText: "T***1");
+        _plans.Register(otherUid, savedAccountText: "T***2");
+        _plans.Save(Uid, Today, 0, [Mail("online")], "user");
+        _plans.Save(otherUid, Today, 0, [Mail("later")], "user");
+        using var semaphore = new SemaphoreSlim(1);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var switching = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executed = new List<string>();
+        var runs = new AgentRunService(getInstallRoot: () => _root, taskSemaphore: semaphore,
+            executor: (_, _) => Task.CompletedTask, uidVerifier: new TestVerifier(),
+            planStepExecutor: (step, _) => { executed.Add(step.StepId); return Task.CompletedTask; },
+            accountExecutor: async (_, target, ct) =>
+            {
+                if (target is null || target.Uid == Uid) return int.Parse(Uid);
+                switching.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+                return int.Parse(otherUid);
+            });
+        var submitted = _plans.SubmitBatch(runs, [new(Uid, Today, 1), new(otherUid, Today, 1)],
+            true, null, new(), 1);
+        await switching.Task.WaitAsync(timeout.Token);
+        var result = await runs.StopRunAsync(submitted.Snapshot!.RunId, timeout.Token);
+
+        Assert.Equal("cancelled", result!.State);
+        Assert.Equal(["succeeded", "cancelled"], result.Accounts!.Select(item => item.State));
+        Assert.Equal("not_run", Assert.Single(result.Accounts![1].Steps).State);
+        Assert.Equal(["online"], executed);
+    }
+
+    private static async Task<AgentRunSnapshot> WaitForPlanEnd(AgentRunService runs, AgentSubmitRunOutcome outcome)
+    {
+        Assert.True(outcome.Success, outcome.ErrorMessage);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (runs.HasActiveRun) await Task.Delay(20, timeout.Token);
+        return runs.GetRun(outcome.Snapshot!.RunId)!;
+    }
+
     private AgentRunService TestRuns(SemaphoreSlim semaphore, Func<AgentPlanStep,CancellationToken,Task> execute,
         IGameUidVerifier? verifier = null) =>
         new(getInstallRoot: () => _root, taskSemaphore: semaphore, executor: (_, _) => Task.CompletedTask,
@@ -832,11 +950,11 @@ public sealed class AgentPlanTests : IDisposable
         public TimeSpan GetServerTimeOffset() => Now.Offset;
     }
 
-    private sealed class TestVerifier : IGameUidVerifier
+    private sealed class TestVerifier(Func<string>? expected = null) : IGameUidVerifier
     {
         public Task VerifyAsync(string uid, CancellationToken ct)
         {
-            Assert.Equal(Uid, uid);
+            Assert.Equal(expected?.Invoke() ?? Uid, uid);
             return Task.CompletedTask;
         }
     }

@@ -146,6 +146,69 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BatchBridgePreservesRevisionChecksAndReturnsPerAccountResults()
+    {
+        const string firstUid = "123456789", onlineUid = "123456790", day = "2026-12-05";
+        var plans = new PlanService(new ServerTimeProvider(TimeProvider.System), Path.Combine(_tempRoot, "User"));
+        plans.Register(firstUid, savedAccountText: "Side***1");
+        plans.Register(onlineUid, savedAccountText: "Side***2");
+        foreach (var uid in new[] { firstUid, onlineUid })
+            plans.Save(uid, day, 0, [new("mail", PlanService.Builtin, "claim_mail", "邮件", true)], "user");
+        using var semaphore = new SemaphoreSlim(1);
+        var runs = new AgentRunService(getInstallRoot: () => _tempRoot, taskSemaphore: semaphore,
+            executor: (_, _) => Task.CompletedTask, uidVerifier: new AcceptUid(),
+            planStepExecutor: (_, _) => Task.CompletedTask,
+            accountExecutor: (_, target, _) => Task.FromResult(int.Parse(target?.Uid ?? onlineUid)));
+        var session = Process.GetCurrentProcess().SessionId;
+        var pipe = $"BetterGI.Modular.v2.batch-{Guid.NewGuid():N}.root";
+        var handler = new AgentRequestHandler(new InstanceContext(BetterGiInstanceType.Primary, pipe, session),
+            () => true, _configService.ReadCurrentRevision, getInstallRoot: () => _tempRoot, configService: _configService,
+            runService: runs, plans: plans);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var server = AgentIpcAndBridgeTests.RunModularPipeLoopAsync(pipe, handler, session, cts.Token);
+        using var bridge = AgentRunServiceTests.StartBridgeProcess(AgentIpcAndBridgeTests.RequirePublishedBridge(), _tempRoot, pipe);
+        var rpcId = 1;
+        Task<JObject> Call(string name, object args) => AgentRunServiceTests.CallMcpToolAsync(bridge, ++rpcId, name, args, cts.Token);
+        object Batch(long onlineRevision) => new
+        {
+            plans = new[] { new { uid = firstUid, day, expectedPlanRevision = 1L },
+                new { uid = onlineUid, day, expectedPlanRevision = onlineRevision } },
+            clientRequestId = "batch-wire"
+        };
+        try
+        {
+            await AgentRunServiceTests.InitializeMcpAsync(bridge, cts.Token);
+            _config.AgentAccessConfig.AllowExecute = false;
+            Assert.Equal("agent_execute_denied", (string?)(await Call("submit_plan_batch", Batch(1)))["errorCode"]);
+            _config.AgentAccessConfig.AllowExecute = true;
+            Assert.Equal("plan_revision_conflict", (string?)(await Call("submit_plan_batch", Batch(2)))["errorCode"]);
+            Assert.False(runs.HasActiveRun);
+            var result = await Call("submit_plan_batch", Batch(1));
+            Assert.True((bool)result["success"]!);
+            var runId = (string)result["run"]!["runId"]!;
+            await WaitForTerminalAsync(runs, runId);
+            var getRun = await Call("get_run", new { runId });
+            var accounts = Assert.IsType<JArray>(getRun["run"]!["accounts"]);
+            Assert.Equal("succeeded", (string?)getRun["run"]!["state"]);
+            Assert.Equal(firstUid, (string?)accounts[0]!["observedUid"]);
+            Assert.Equal(2, (int?)accounts[0]!["executionOrder"]);
+            Assert.Equal(onlineUid, (string?)accounts[1]!["observedUid"]);
+            Assert.Equal(1, (int?)accounts[1]!["executionOrder"]);
+            var history = await Call("list_runs", new { planId = $"{onlineUid}/{day}" });
+            Assert.Equal(runId, (string?)history["runs"]![0]!["runId"]);
+            Assert.Equal("account_plan_batch", (string?)history["runs"]![0]!["runKind"]);
+        }
+        finally
+        {
+            await runs.OnHostStoppingAsync();
+            if (!bridge.HasExited) bridge.Kill();
+            cts.Cancel();
+            try { await server; }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    [Fact]
     public void CaptureFrozenConfig_ShouldReturnCopyMatchingTheSameRevision()
     {
         _config.AutoArtifactSalvageConfig.MaxArtifactStar = "4";
@@ -231,5 +294,67 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
         }
 
         throw new TimeoutException($"等待运行 {runId} 进入终态超时，当前状态：{service.GetRun(runId)?.State}");
+    }
+
+    [Fact]
+    public async Task SavedAccountOperationsRespectPermissionsAndKeepTheirOwnRunIdentity()
+    {
+        const string uid = "123456789";
+        const string otherUid = "123456790";
+        var plans = new PlanService(new ServerTimeProvider(TimeProvider.System), Path.Combine(_tempRoot, "User"));
+        using var semaphore = new SemaphoreSlim(1);
+        var runs = new AgentRunService(getInstallRoot: () => _tempRoot, taskSemaphore: semaphore,
+            executor: (_, _) => Task.CompletedTask,
+            accountExecutor: (_, target, ct) => target is null
+                ? Task.FromResult(123456790)
+                : Task.FromResult(target.Labels.Contains("ac1") ? 123456789 : 123456790));
+        var session = Process.GetCurrentProcess().SessionId;
+        var handler = new AgentRequestHandler(new InstanceContext(BetterGiInstanceType.Primary, "identity", session),
+            () => true, _configService.ReadCurrentRevision,
+            getInstallRoot: () => _tempRoot, configService: _configService, runService: runs, plans: plans);
+
+        Task<InstanceIpcEnvelope> Send(string operation, object data)
+        {
+            var payload = JObject.FromObject(data);
+            payload["installRoot"] = _tempRoot;
+            return handler.HandleAsync(session, InstanceIpcEnvelope.Request(operation, payload));
+        }
+
+        _config.AgentAccessConfig.AllowExecute = false;
+        Assert.Equal("agent_execute_denied", (await Send(AgentOperations.VerifyAccount, new { })).ErrorCode);
+        Assert.Equal("agent_execute_denied", (await Send(AgentOperations.SwitchAccount, new { uid })).ErrorCode);
+        _config.AgentAccessConfig.AllowExecute = true;
+
+        Assert.Equal("saved_account_label_required", (await Send(AgentOperations.SwitchAccount, new { uid })).ErrorCode);
+        Assert.True((await Send(AgentOperations.SavePlan, new { uid, registerAccount = true,
+            accountNote = "测试", savedAccountText = "A***1", ocrAliases = new[] { "AC＊1" } })).Success);
+        Assert.Equal("saved_account_label_conflict", (await Send(AgentOperations.SavePlan, new
+            { uid = otherUid, registerAccount = true, savedAccountText = "a c ** 1" })).ErrorCode);
+        Assert.Null(plans.GetAccount(otherUid));
+        plans.Save(uid, "2026-12-05", 0, [new("mail", PlanService.Builtin, "claim_mail", "领取邮件", true)],
+            "user", accountNote: "更新备注");
+        Assert.Equal("A***1", plans.GetAccount(uid)!.SavedAccountText);
+        Assert.Equal(new[] { "AC＊1" }, plans.GetAccount(uid)!.OcrAliases);
+
+        var submittedVerify = await Send(AgentOperations.VerifyAccount, new { uid, clientRequestId = "verify-identity" });
+        Assert.True(submittedVerify.Success);
+        var verify = await WaitForTerminalAsync(runs, (string)submittedVerify.Data!["run"]!["runId"]!);
+        Assert.Equal(AgentRunStates.Failed, verify.State);
+        Assert.Equal("uid_mismatch", verify.ErrorCode);
+        Assert.Equal(otherUid, verify.ObservedUid);
+        Assert.Equal("client_request_id_conflict", (await Send(AgentOperations.VerifyAccount,
+            new { uid = otherUid, clientRequestId = "verify-identity" })).ErrorCode);
+
+        var submittedSwitch = await Send(AgentOperations.SwitchAccount, new { uid, clientRequestId = "switch-identity" });
+        Assert.True(submittedSwitch.Success);
+        var switched = await WaitForTerminalAsync(runs, (string)submittedSwitch.Data!["run"]!["runId"]!);
+        Assert.Equal(AgentRunStates.Succeeded, switched.State);
+        Assert.Equal("account_identity", switched.RunKind);
+        Assert.Equal(uid, switched.ObservedUid);
+        plans.Register(uid, savedAccountText: "");
+        var repeated = await Send(AgentOperations.SwitchAccount, new { uid, clientRequestId = "switch-identity" });
+        Assert.True(repeated.Success);
+        Assert.Equal(switched.RunId, (string?)repeated.Data!["run"]!["runId"]);
+        Assert.True((bool)repeated.Data["run"]!["deduplicated"]!);
     }
 }
