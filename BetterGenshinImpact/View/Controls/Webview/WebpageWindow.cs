@@ -15,7 +15,7 @@ public class WebpageWindow : Window
 
     public WebpageWindow(string? profilePath = null)
     {
-        WebpagePanel wp = new(profilePath);
+        var wp = profilePath is null ? new WebpagePanel() : new WebpagePanel(profilePath);
 
         Content = wp;
         // Background = new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x20));

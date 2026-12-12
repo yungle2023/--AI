@@ -5,13 +5,13 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
-using System.Security.AccessControl;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Helpers;
 
 namespace BetterGenshinImpact.View.Controls.Webview;
@@ -30,9 +30,13 @@ public class WebpagePanel : UserControl
     
     public Action<CoreWebView2NavigationCompletedEventArgs>? OnNavigationCompletedAction { get; set; }
 
-    public WebpagePanel() : this(null) { }
+    public WebpagePanel() : this(Path.Combine(
+        ScriptRepositoryData.ProfileRoot(Global.StartUpPath, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)),
+        "ViewerWebView2"), initializeOnEvent: true) { }
 
-    internal WebpagePanel(string? profilePath)
+    internal WebpagePanel(string profilePath) : this(profilePath, initializeOnEvent: false) { }
+
+    private WebpagePanel(string profilePath, bool initializeOnEvent)
     {
         if (!IsWebView2Available())
         {
@@ -40,19 +44,18 @@ public class WebpagePanel : UserControl
         }
         else
         {
-            if (profilePath is null) EnsureWebView2DataFolder();
-            else Directory.CreateDirectory(profilePath);
+            Directory.CreateDirectory(profilePath);
             _webView = new WebView2()
             {
                 CreationProperties = new CoreWebView2CreationProperties
                 {
-                    UserDataFolder = profilePath ?? Path.Combine(new FileInfo(Environment.ProcessPath!).DirectoryName!, @"WebView2Data\\"),
+                    UserDataFolder = profilePath,
 
                     // TODO: change the theme from `md2html.html` to fit it firstly.
                     // AdditionalBrowserArguments = "--enable-features=WebContentsForceDark"
                 }
             };
-            if (profilePath is null)
+            if (initializeOnEvent)
                 _webView.CoreWebView2InitializationCompleted += WebView_CoreWebView2InitializationCompleted;
             _webView.NavigationStarting += NavigationStarting_CancelNavigation;
             _webView.NavigationCompleted += WebView_NavigationCompleted;
@@ -61,25 +64,6 @@ public class WebpagePanel : UserControl
         }
     }
     
-    // public WebpagePanel(WebView2 webView2)
-    // {
-    //     if (!IsWebView2Available())
-    //     {
-    //         Content = CreateDownloadButton();
-    //     }
-    //     else
-    //     {
-    //         EnsureWebView2DataFolder();
-    //         _webView = webView2;
-    //         webView2.CreationProperties = new CoreWebView2CreationProperties
-    //         {
-    //             UserDataFolder = Path.Combine(new FileInfo(Environment.ProcessPath!).DirectoryName!, @"WebView2Data\\"),
-    //         };
-    //         webView2.CoreWebView2InitializationCompleted += WebView_CoreWebView2InitializationCompleted;
-    //         webView2.NavigationStarting += NavigationStarting_CancelNavigation;
-    //         Content = webView2;
-    //     }
-    // }
     private void WebView_NavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
         // 调用外部设置的导航完成 Action
@@ -254,20 +238,6 @@ public class WebpagePanel : UserControl
         button.Click += (sender, e) => Process.Start("https://go.microsoft.com/fwlink/p/?LinkId=2124703");
 
         return button;
-    }
-
-    private void EnsureWebView2DataFolder()
-    {
-        try
-        {
-            string folder = Path.Combine(new FileInfo(Environment.ProcessPath!).DirectoryName!, @"WebView2Data\\");
-            Directory.CreateDirectory(folder);
-            DirectoryInfo info = new DirectoryInfo(folder);
-            DirectorySecurity access = info.GetAccessControl();
-            access.AddAccessRule(new FileSystemAccessRule("Everyone", FileSystemRights.FullControl, AccessControlType.Allow));
-            info.SetAccessControl(access);
-        }
-        catch { }
     }
 
 }
