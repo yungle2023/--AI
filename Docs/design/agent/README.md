@@ -41,7 +41,7 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 2. 新增 `agent.*` 操作或在响应 DTO 中新增可选字段，**不升** `apiVersion`；
 3. 修改或移除既有字段语义、改变既有操作契约时，才递增 `apiVersion`。
 
-### 已实现操作（19 项 IPC 操作 / 21 项 MCP 工具）
+### 已实现操作（24 项 IPC 操作 / 26 项 MCP 工具）
 - `agent.hello`：返回渠道标识、安装目录、用户目录、产品版本、PID、Session、管道名、启动时间、`apiVersion`、`ready`、`busy`、`agentEnabled`、`allowWrite`、`allowExecute`、`configRevision` 及支持的操作列表（MCP 工具：`get_instance`）。
 - `agent.capabilities`：动态从程序集 `ISoloTask`、`ITaskTrigger` 与 `AllConfig` 配置节生成能力清单，并标注当前允许投递的白名单独立任务（`runnable=true` / `runnableTasks`，MCP 工具：`list_capabilities`）。
 - `agent.getSetting` / `agent.setSetting`：分别通过 MCP 工具 `get_setting` 和 `set_setting` 提供白名单可逆设置读写（受 `AllowWrite` 控制）。
@@ -50,6 +50,9 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - `agent.verifyAccount` / `agent.switchAccount`：通过 MCP 工具 `verify_account` 和 `switch_account` 投递账号操作，均受 `AllowExecute` 控制，沿用全局任务槽位与独立运行记录。
 - `agent.submitPlanBatch`：通过 `submit_plan_batch` 提交多账号串行计划，使用一个全局任务槽位，分账号持久化计划结果。
 - `agent.listLocalAssets` / `agent.createScriptGroup` 对应 `list_local_assets` 和 `create_script_group`，用于发现本机资产和创建可供看板引用的配置组。创建受 `AllowWrite` 控制。
+- `agent.getInventorySnapshot` / `agent.ingestInventorySnapshot` 读取或导入按 UID 隔离的库存快照。手动导入受 `AllowWrite` 控制。
+- `agent.scanInventory` 对应 `scan_inventory`，受 `AllowExecute` 控制，沿用全局任务槽位。
+- `agent.getGoals` / `agent.saveGoals` 读取和保存声明式养成目标。写入受 `AllowWrite` 和 `goalRevision` 控制。
 
 ## 4. `configRevision` 语义
 
@@ -138,6 +141,16 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - `submit_plan_batch(plans, continueOnError?, clientRequestId?)` 接受 2 至 10 个不同 UID。每项包含 `uid`、`expectedPlanRevision` 和可选的 `day`。全部计划在开跑前一起校验并冻结。当前 UID 在批次内时优先执行，其余按提交顺序执行。
 - 默认遇到失败停止后续账号。`continueOnError=true` 时，仅在当前游戏主界面仍能确认一个已登记 UID 后继续。遇到认证要求、失焦、身份不符或截图器中断时停止批次。
 - `get_run` 读取批次结果，`run.accounts` 含每个计划的修订号、执行顺序、实测 UID、分步状态和错误。已完成的账号保留终态，未开始的账号记为 `not_run`。看板及 `list_runs(planId)` 可查看该账号的结果，返回的运行号指向完整批次。使用 `stop_run` 按批次运行号停止。
+
+## Step 4B 库存与声明式目标
+
+- `get_inventory_snapshot(uid, names?, tabs?)` 读取当前有效快照，可按材料名和页签筛选。明确请求的材料没有可靠数量时返回 `unknown`，包括稀疏页签未输出的材料。响应同时提供上一份有效快照和最近一次残缺尝试（如有）。文本报告的页签种类计数只用于展示。
+- `scan_inventory(uid, clientRequestId?)` 与看板「扫描背包」共用独立扫描入口。启动前请打开游戏并登录指定 UID。返回 `runId` 后使用 `get_run` 查看终态，使用 `stop_run` 取消，重试时可复用 `clientRequestId`。
+- 独立扫描、账号计划及批次中的 BackpackScanner 使用受管归档。每次扫描前后均恢复主界面并复核 UID，按本次脚本项目的实际账户设置定位报告。报告在本轮刷新且时间吻合后才归档。内容哈希变化时仅对文件写入时间允许 100 毫秒偏差，报告内的扫描开始时间仍须与验号吻合。取消或没有新报告时，当前快照和最近一次尝试均保留。新报告残缺时只写入最近一次尝试。需在本机安装 BackpackScanner，安装包由玩家通过脚本仓库获取。
+- `ingest_inventory_snapshot(runId, accountName?, reportPath?)` 允许手动导入本机报告。先运行 `verify_account` 或 `switch_account`，再扫描。接口仅接受最近一次成功的身份核验，检查报告时间和文件写入时间。导入报告的账号归属依赖这次核验与实际手动操作，受管扫描提供扫描前后核验。
+- `get_goals(uid)` 返回 `goals`（含 `goalRevision`、`reserves` 和 `characters`）、库存扫描时间及逐项三态对账。`save_goals(uid, expectedGoalRevision, reserves, characters)` 提交完整目标版本，冲突返回 `goal_revision_conflict`。
+- 储备用 `{name,target}` 表示至少持有量。角色卡用 `{id,name,progress,archived,groups}`，每组为 `{name,materials}`，每张角色卡至少含一项材料。材料项的 `required` 是从当前练度到目标还需消耗的总量，库存只在看板对账时扣一次。`target` 和 `required` 均须显式传非负 JSON 整数，输入错误返回 `invalid_goals`。材料项可附 `note`、`noteScannedAt`、`actionKind`（`plan` 或 `manual`）、`linkedEntryRef` 及 `linkedStepId`。
+- 外部 AI 或玩家负责展开配方、统筹共享材料和安排日期。看板从现有日计划汇总按服务器游戏日计算的本周剩余安排。
 
 ## Windows 启动授权
 

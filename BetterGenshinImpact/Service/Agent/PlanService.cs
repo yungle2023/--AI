@@ -49,6 +49,7 @@ public sealed partial class PlanService
     internal PlanService(IServerTimeProvider clock, string user) =>
         (_clock, _user) = (clock, Path.GetFullPath(user));
     internal TimeSpan ServerOffset => _clock.GetServerTimeOffset();
+    internal string UserRoot => _user;
 
     internal static string Uid(string? value)
     {

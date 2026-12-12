@@ -103,6 +103,7 @@ public sealed partial class AgentRunService
     private readonly SemaphoreSlim _taskSemaphore;
     private readonly Func<AgentRunExecutionContext, CancellationToken, Task> _executor;
     private readonly Func<string, SavedAccountTarget?, CancellationToken, Task<int>> _accountExecutor;
+    private readonly Func<string, AllConfig, CancellationToken, Task> _inventoryScanExecutor;
     private readonly bool _prepareAccountRuntime;
     private readonly bool _useGlobalCancellationContext;
     private readonly int _hostProcessId;
@@ -131,7 +132,8 @@ public sealed partial class AgentRunService
         IGameUidVerifier? uidVerifier = null,
         Func<AgentPlanStep, CancellationToken, Task>? planStepExecutor = null,
         Func<Core.Script.Group.ScriptGroupProject, CancellationToken, Task>? planProjectExecutor = null,
-        Func<string, SavedAccountTarget?, CancellationToken, Task<int>>? accountExecutor = null)
+        Func<string, SavedAccountTarget?, CancellationToken, Task<int>>? accountExecutor = null,
+        Func<string, AllConfig, CancellationToken, Task>? inventoryScanExecutor = null)
     {
         _getInstallRoot = getInstallRoot ?? (() => Global.StartUpPath);
         _taskSemaphore = taskSemaphore ?? TaskControl.TaskSemaphore;
@@ -139,6 +141,7 @@ public sealed partial class AgentRunService
         _planStepExecutor = planStepExecutor;
         _planProjectExecutor = planProjectExecutor;
         _executor = executor ?? ExecuteProductionTaskAsync;
+        _inventoryScanExecutor = inventoryScanExecutor ?? ExecuteInventoryScanAsync;
         _prepareAccountRuntime = accountExecutor is null;
         _accountExecutor = accountExecutor ?? ((runId, target, ct) => target is null
             ? new MainUiGameUidVerifier().ReadAsync(ct)
@@ -185,6 +188,10 @@ public sealed partial class AgentRunService
         AllConfig config, Func<SavedAccountTarget>? captureTarget = null) =>
         SubmitCore(null, null, null, revision, null, requestId, config, new AccountIdentityRequest(uid, captureTarget));
 
+    internal AgentSubmitRunOutcome SubmitInventoryScan(string uid, long revision, AllConfig config, string? requestId = null) =>
+        SubmitCore(null, null, null, revision, null, requestId, config,
+            new AccountIdentityRequest(PlanService.Uid(uid), null, ScanInventory: true));
+
     private AgentSubmitRunOutcome SubmitCore(RunnableTaskDefinition? definition, string? planId, Func<FrozenPlan>? freeze,
         long currentConfigRevision, long? expectedRevision, string? clientRequestId, AllConfig? frozenConfig,
         AccountIdentityRequest? identity = null, bool switchAccount = false, PlanBatchRequest? batch = null)
@@ -192,7 +199,8 @@ public sealed partial class AgentRunService
         var taskId = definition?.Id ?? identity?.TaskId ?? (batch is null ? "account_plan" : "account_plan_batch");
         var taskName = definition?.Name ?? identity?.TaskName ??
             (batch is null ? $"账号计划 {planId}" : $"多账号计划批次（{batch.Entries.Length} 个账号）");
-        var kind = batch is not null ? "account_plan_batch" : identity is not null ? "account_identity" :
+        var kind = batch is not null ? "account_plan_batch" : identity is { ScanInventory: true } ? "inventory_scan" :
+            identity is not null ? "account_identity" :
             planId is null ? "solo_task" : "account_plan";
         ActiveRunHandle? handleToLaunch = null;
         AgentRunSnapshot? createdSnapshot = null;
@@ -348,6 +356,16 @@ public sealed partial class AgentRunService
         }
     }
 
+
+    /// <summary>返回当前安装根下已知的 Agent 运行快照（含磁盘加载缓存），供库存归属等只读校验。</summary>
+    internal IReadOnlyList<AgentRunSnapshot> ListKnownRuns()
+    {
+        lock (_sync)
+        {
+            EnsureInitializedNoLock();
+            return _runsById.Values.ToArray();
+        }
+    }
     internal async Task<AgentRunSnapshot?> StopRunAsync(string runId, CancellationToken cancellationToken = default)
     {
         if (!IsValidRunId(runId))
@@ -496,6 +514,14 @@ public sealed partial class AgentRunService
                     if (handle.InitialSnapshot.Uid is { } expected && expected != observedUid)
                         throw new AgentTaskFailureException("uid_mismatch", $"当前游戏 UID {observedUid} 与目标 {expected} 不一致。");
                     message = $"已核验当前游戏 UID {observedUid}。";
+                }
+                else if (handle.InitialSnapshot.RunKind == "inventory_scan")
+                {
+                    var uid = handle.InitialSnapshot.Uid!;
+                    var setup = handle.FrozenConfig ?? throw new AgentTaskFailureException("config_snapshot_missing", "缺少运行配置快照。");
+                    await _inventoryScanExecutor(uid, setup, handle.Cts.Token).ConfigureAwait(false);
+                    observedUid = uid;
+                    message = "背包扫描完成，库存已更新。";
                 }
                 else
                 {
@@ -715,7 +741,8 @@ public sealed partial class AgentRunService
         bool waitForMainUi,
         CancellationToken cancellationToken,
         bool existingWin32GameOnly = false,
-        bool requireWin32Game = false)
+        bool requireWin32Game = false,
+        bool allowWelkinScreen = false)
     {
         var gameRuntimeService = App.GetService<GameRuntimeService>()
                                  ?? throw new AgentTaskFailureException("runtime_unavailable", "游戏运行环境服务尚未初始化。");
@@ -775,7 +802,7 @@ public sealed partial class AgentRunService
 
         if (waitForMainUi)
         {
-            await WaitForGameMainUiAsync(gameRuntimeService, cancellationToken).ConfigureAwait(false);
+            await WaitForGameMainUiAsync(gameRuntimeService, cancellationToken, allowWelkinScreen).ConfigureAwait(false);
         }
 
         var pendingUpdate = ScriptRepoUpdater.Instance.CommandLineAutoUpdateTask;
@@ -788,7 +815,8 @@ public sealed partial class AgentRunService
 
     private static Task WaitForGameMainUiAsync(
         GameRuntimeService gameRuntimeService,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowWelkinScreen)
     {
         var loseFocusCount = 0;
         return EnsureMainUiCoreAsync(
@@ -797,7 +825,8 @@ public sealed partial class AgentRunService
             isAtPlayableUi: () =>
             {
                 using var content = TaskControl.CaptureToRectArea();
-                return Bv.IsInMainUi(content) || Bv.IsInAnyClosableUi(content) || Bv.IsInDomain(content);
+                return Bv.IsInMainUi(content) || Bv.IsInAnyClosableUi(content) || Bv.IsInDomain(content) ||
+                       (allowWelkinScreen && Bv.IsInBlessingOfTheWelkinMoon(content));
             },
             tryRecoverFocusAndDoor: elapsed =>
             {
@@ -976,8 +1005,10 @@ public sealed partial class AgentRunService
         WriteJsonAtomically(Path.Combine(runsDir, $"{snapshot.RunId}.json"), snapshot);
     }
 
-    internal static void WriteJsonAtomically(string destination, object value)
+    internal static void WriteJsonAtomically(string destination, object value, CancellationToken ct = default,
+        string? backupFile = null)
     {
+        ct.ThrowIfCancellationRequested();
         AgentStartupAuthorization.CreateDirectoryPreservingProtectedOwnership(Path.GetDirectoryName(destination)!);
         var tempFile = $"{destination}.{Guid.NewGuid():N}.tmp";
         var json = JsonConvert.SerializeObject(value, PersistedJsonSettings);
@@ -993,9 +1024,13 @@ public sealed partial class AgentRunService
             AgentStartupAuthorization.PreserveProtectedParentOwnership(new FileInfo(tempFile));
             for (var attempt = 1; ; attempt++)
             {
+                ct.ThrowIfCancellationRequested();
                 try
                 {
-                    File.Move(tempFile, destination, overwrite: true);
+                    if (backupFile is null)
+                        File.Move(tempFile, destination, overwrite: true);
+                    else
+                        File.Replace(tempFile, destination, backupFile);
                     return;
                 }
                 catch (Exception ex) when (attempt < FileReplaceRetryCount
@@ -1305,10 +1340,11 @@ public sealed partial class AgentRunService
         }
     }
 
-    private sealed record AccountIdentityRequest(string? Uid, Func<SavedAccountTarget>? CaptureTarget)
+    private sealed record AccountIdentityRequest(string? Uid, Func<SavedAccountTarget>? CaptureTarget,
+        bool ScanInventory = false)
     {
-        public string TaskId => CaptureTarget is null ? "verify_account" : "switch_account";
-        public string TaskName => CaptureTarget is null ? "核验当前账号" : $"切换至账号 {Uid}";
+        public string TaskId => ScanInventory ? "scan_inventory" : CaptureTarget is null ? "verify_account" : "switch_account";
+        public string TaskName => ScanInventory ? "扫描背包" : CaptureTarget is null ? "核验当前账号" : $"切换至账号 {Uid}";
     }
 
     private sealed record PlanBatchRequest(AgentPlanBatchEntry[] Entries, bool ContinueOnError, Func<FrozenPlanBatch> Freeze)

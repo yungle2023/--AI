@@ -109,11 +109,51 @@ public sealed partial class BridgeMcpTools
         SendPlanAsync(AgentOperations.SubmitPlanBatch,
             new JObject { ["plans"] = ReadJsonToken(plans), ["continueOnError"] = continueOnError,
                 ["clientRequestId"] = clientRequestId }, ct);
-
     [McpServerTool(Name = "list_runs", ReadOnly = true)]
     [Description("按完整 planId（UID/日期）查询计划运行历史。limit 默认为 10，范围为 1 至 50。")]
     public Task<string> ListRunsAsync(string planId, int? limit = null, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.ListRuns, new { planId, limit }, ct);
+
+    [McpServerTool(Name = "scan_inventory")]
+    [Description("启动受管背包扫描。游戏须打开并登录目标 UID。扫描前后核验账号并自动归档，使用 get_run 查询及 stop_run 停止。")]
+    public Task<string> ScanInventoryAsync(string uid,
+        [Description("可选，重试同一请求时复用此键。")] string? clientRequestId = null,
+        CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.ScanInventory, new { uid, clientRequestId }, ct);
+
+    [McpServerTool(Name = "get_inventory_snapshot", ReadOnly = true)]
+    [Description("按 UID 只读读取当前有效库存快照，并附带 previous（上一份有效）与 attempt（最近一次残缺尝试）只读信息（若有）。不存在当前有效快照时 found=false，但仍可能返回 attempt；不编造、不启动游戏、不做页签增量合并（文本报告无可靠 coverage）。")]
+    public Task<string> GetInventorySnapshotAsync(
+        [Description("已核验或已登记的 9～10 位 UID。")] string uid,
+        [Description("可选，按材料名查询，未命中返回 unknown。")] string[]? names = null,
+        [Description("可选，按报告页签名称过滤。")] string[]? tabs = null,
+        CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.GetInventorySnapshot, new { uid, names, tabs }, ct);
+
+    [McpServerTool(Name = "get_goals", ReadOnly = true)]
+    [Description("读取账号目标卡、goalRevision，以及当前库存的三态对账。")]
+    public Task<string> GetGoalsAsync(string uid, CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.GetGoals, new { uid }, ct);
+
+    [McpServerTool(Name = "save_goals")]
+    [Description("按 goalRevision 保存账号的完整储备和角色目标清单。required 是当前练度到目标还需消耗的总量，未扣库存。target 是长期储备水位。")]
+    public Task<string> SaveGoalsAsync(string uid, long expectedGoalRevision,
+        [Description("储备项数组，每项为 {name,target}。")] JsonElement reserves,
+        [Description("角色卡数组，每项为 {id,name,progress,archived,groups:[{name,materials:[{name,required,note?,noteScannedAt?,actionKind?,linkedEntryRef?,linkedStepId?}]}]}。")] JsonElement characters,
+        CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.SaveGoals, new JObject
+        {
+            ["uid"] = uid, ["expectedGoalRevision"] = expectedGoalRevision,
+            ["reserves"] = ReadJsonToken(reserves), ["characters"] = ReadJsonToken(characters)
+        }, ct);
+    [McpServerTool(Name = "ingest_inventory_snapshot")]
+    [Description("把本机已落盘的 BackpackScanner「扫描结果.txt」按 Agent 最近一次成功验号/切号的 observedUid 写入库存快照。runId 必须是最近一次成功的 verify_account 或 switch_account；其后若有更新的成功核验/切号会拒绝。accountName 仅为脚本账户名称（定位 record），绝不是 UID。无法检测游戏内手动切号。无结果文件则拒绝，不启动游戏、不编造。残缺不覆盖有效快照。")]
+    public Task<string> IngestInventorySnapshotAsync(
+        [Description("最近一次成功的 verify_account 或 switch_account 的 runId。")] string runId,
+        [Description("BackpackScanner 设置中的账户名称，默认「默认账户」，只用于 record/<账户名>/ 路径。")] string? accountName = null,
+        [Description("可选。显式指定扫描结果.txt 路径，且必须位于 User\\JsScript\\BackpackScanner\\record\\ 下。")] string? reportPath = null,
+        CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.IngestInventorySnapshot, new { runId, accountName, reportPath }, ct);
 
     private static JToken ReadJsonToken(JsonElement value)
     {

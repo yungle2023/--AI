@@ -91,6 +91,7 @@ public partial class TargetBoardViewModel : ViewModel
     public TargetBoardViewModel(PlanService plans, AgentRunService? runs, ConfigService? config)
     {
         _plans = plans;
+        _goals = new GoalService(plans.UserRoot);
         _runs = runs;
         _config = config;
         Steps.CollectionChanged += (_, _) =>
@@ -100,7 +101,12 @@ public partial class TargetBoardViewModel : ViewModel
         InitializeStepEditor();
         _plans.Saved += plan => _timer.Dispatcher.BeginInvoke(() => OnSaved(plan));
         _plans.AccountRegistered += () => _timer.Dispatcher.BeginInvoke(() => _overviewStale = true);
-        _timer.Tick += (_, _) => Guard(RefreshRuns);
+        _timer.Tick += (_, _) => Guard(() =>
+        {
+            RefreshRuns();
+            RefreshInventoryRun();
+            if (!Editing) RefreshGoalBoard();
+        });
     }
 
     public override void OnNavigatedTo()
@@ -150,6 +156,7 @@ public partial class TargetBoardViewModel : ViewModel
             }
         }).ToArray();
         _overviewStale = false;
+        RefreshGoalBoard();
     }
 
     [RelayCommand]
@@ -231,7 +238,7 @@ public partial class TargetBoardViewModel : ViewModel
     [RelayCommand]
     private void AskDeleteAccount(PlanOverviewRow? row)
     {
-        if (row is null) return;
+        if (row is null || !CanLeaveGoalDraft()) return;
         ShowAddAccount = false;
         _deleteUid = row.Uid;
         DeleteAccountLabel = row.AccountLabel;
@@ -249,7 +256,7 @@ public partial class TargetBoardViewModel : ViewModel
     [RelayCommand]
     private void ConfirmDeleteAccount() => Guard(() =>
     {
-        if (string.IsNullOrEmpty(_deleteUid)) return;
+        if (string.IsNullOrEmpty(_deleteUid) || !CanLeaveGoalDraft()) return;
         var uid = _deleteUid;
         if (!_plans.Unregister(uid))
         {
@@ -269,7 +276,7 @@ public partial class TargetBoardViewModel : ViewModel
     [RelayCommand]
     private void Open(PlanOverviewRow? row) => Guard(() =>
     {
-        if (row is null) return;
+        if (row is null || !CanLeaveGoalDraft()) return;
         SetSelection(row.Uid, DateTime.ParseExact(row.Day, "yyyy-MM-dd", CultureInfo.InvariantCulture));
         Editing = true;
         SelectedTab = 0;

@@ -1,0 +1,258 @@
+using System.Text;
+using BetterGenshinImpact.Service.Agent;
+
+namespace BetterGenshinImpact.UnitTest.ServiceTests.Agent;
+
+public sealed class InventoryStoreTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"bettergi-inv-{Guid.NewGuid():N}");
+    private readonly InventoryStore _store;
+
+    public InventoryStoreTests()
+    {
+        Directory.CreateDirectory(_root);
+        _store = new InventoryStore(_root);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch { /* ignore */ }
+    }
+
+    [Fact]
+    public void Parser_FullSample_MapsConfirmedAndAbsent_WithoutInferringCoverageFromKindCounts()
+    {
+        var text = ReadFixture("backpack-scanner-scan-result-sample.txt");
+        var snapshot = BackpackScannerReportParser.Parse(text, "188806053", "1.2.0", "abc");
+
+        Assert.Equal("188806053", snapshot.Uid);
+        Assert.Equal("2026-12-11 16:54:12", snapshot.ScannedAt);
+        Assert.Equal(14.8, snapshot.ElapsedSeconds);
+        Assert.Equal("BackpackScanner", snapshot.SourceScript);
+        Assert.Equal("1.2.0", snapshot.SourceVersion);
+        Assert.Equal("abc", snapshot.SourceHash);
+        Assert.Empty(snapshot.Problems);
+        Assert.Equal(InventoryReportIntegrity.Usable, snapshot.Integrity);
+        Assert.False(snapshot.CoverageFromScriptReturn);
+
+        var horn = snapshot.Find("黑晶号角");
+        Assert.NotNull(horn);
+        Assert.Equal(InventoryItemState.Confirmed, horn!.State);
+        Assert.Equal(4, horn.Count);
+        Assert.Equal("养成道具", horn.Tab);
+
+        var zero = snapshot.Find("玉玉心羽鲈");
+        Assert.NotNull(zero);
+        Assert.Equal(InventoryItemState.ConfirmedAbsent, zero!.State);
+        Assert.Equal(0, zero.Count);
+
+        Assert.True(snapshot.Items.Count(i => i.State == InventoryItemState.ConfirmedAbsent) >= 100);
+
+        // a/b 只是种类计数，不得推断 complete/partial
+        Assert.Equal(3, snapshot.TabKindCounts["锻造矿"].ObservedKinds);
+        Assert.Equal(3, snapshot.TabKindCounts["锻造矿"].CatalogKinds);
+        Assert.Equal(4, snapshot.TabKindCounts["抽卡资源&摩拉"].ObservedKinds);
+        Assert.Equal(6, snapshot.TabKindCounts["抽卡资源&摩拉"].CatalogKinds);
+        Assert.Equal("unknown", snapshot.TabStatus["锻造矿"]);
+        Assert.Equal("unknown", snapshot.TabStatus["抽卡资源&摩拉"]);
+        Assert.DoesNotContain(snapshot.TabStatus.Values, v => v is "complete" or "partial");
+    }
+
+    [Fact]
+    public void Parser_CancelledSample_KeepsUnverifiedUnknown_AndDoesNotTrustZeroAsAbsent()
+    {
+        // 与真实脚本约定一致：取消/未完结时未核实项写 ×?，不会误写 ×0。
+        var text = ReadFixture("backpack-scanner-cancelled-with-unknown.txt");
+        var snapshot = BackpackScannerReportParser.Parse(text, "206677049");
+
+        Assert.Equal(InventoryReportIntegrity.Incomplete, snapshot.Integrity);
+        Assert.Equal(InventoryItemState.Confirmed, snapshot.Find("黑晶号角")!.State);
+        Assert.Equal(InventoryItemState.Unknown, snapshot.Find("沉重号角")!.State);
+        Assert.Null(snapshot.Find("沉重号角")!.Count);
+        Assert.Equal(InventoryItemState.Unknown, snapshot.Find("地脉的旧枝")!.State);
+        Assert.Null(snapshot.Find("地脉的旧枝")!.Count);
+        Assert.Contains(snapshot.Problems, p => p.Contains("位移无法判定", StringComparison.Ordinal));
+        Assert.Contains(snapshot.Problems, p => p.Contains("扫描已取消", StringComparison.Ordinal));
+        Assert.Equal("incomplete", snapshot.TabStatus["养成道具"]);
+        Assert.Equal(2, snapshot.TabKindCounts["养成道具"].ObservedKinds);
+        Assert.Equal(468, snapshot.TabKindCounts["养成道具"].CatalogKinds);
+    }
+
+    [Fact]
+    public void Parser_HeaderDiagnosticsAreNotInventoryRows()
+    {
+        const string report = """
+                              背包扫描结果
+                              时间：2026-12-12 00:10:00   耗时：3.2s
+                              关注材料：
+                                关注项 ×500
+                                「未识别」
+                                    养成道具：最前 ×7
+                              【异常重复】1 组
+                                误识别 ×2
+                              统计：
+                              【问题】1 条
+                                · 覆盖未完成
+                              【养成道具】1/468 种
+                                黑晶号角 ×4
+                              """;
+        var result = BackpackScannerReportParser.Parse(report, "188806053");
+        Assert.Equal(InventoryReportIntegrity.Incomplete, result.Integrity);
+        Assert.Equal("黑晶号角", Assert.Single(result.Items).Name);
+    }
+
+    [Fact]
+    public void Parser_IncompleteReportWithLiteralZero_TreatsZeroAsUnknown()
+    {
+        // 防御性：即便文本里同时出现取消与 ×0（真实 1.2.0 不应如此），也不把 ×0 当成确认未持有。
+        const string text = """
+                            背包扫描结果
+                            ==============
+                            时间：2026-12-12 00:10:00   耗时：3.2s
+
+                            【养成道具】1/468 种
+                              黑晶号角 ×4
+                              地脉的旧枝 ×0
+
+                            【问题】1 条
+                              · 扫描已取消
+                            """;
+
+        var snapshot = BackpackScannerReportParser.Parse(text, "206677049");
+        Assert.Equal(InventoryReportIntegrity.Incomplete, snapshot.Integrity);
+        Assert.Equal(InventoryItemState.Confirmed, snapshot.Find("黑晶号角")!.State);
+        Assert.Equal(InventoryItemState.Unknown, snapshot.Find("地脉的旧枝")!.State);
+        Assert.Null(snapshot.Find("地脉的旧枝")!.Count);
+    }
+
+    [Fact]
+    public void Store_RoundTrip_AndKeepsPreviousWhenValidOverwrite()
+    {
+        const string uid = "188806053";
+        var first = BackpackScannerReportParser.Parse(
+            ReadFixture("backpack-scanner-scan-result-sample.txt"), uid, "1.2.0");
+        var firstSave = _store.Save(first);
+        Assert.True(firstSave.CurrentReplaced);
+
+        var loaded = _store.Load(uid)!;
+        Assert.Equal(4, loaded.Find("黑晶号角")!.Count);
+        Assert.Equal(0, loaded.Find("玉玉心羽鲈")!.Count);
+        Assert.Null(_store.LoadPrevious(uid));
+
+        // 构造第二份仍 usable 的结果（改时间），应替换当前并保留 previous
+        var secondText = ReadFixture("backpack-scanner-scan-result-sample.txt")
+            .Replace("2026-12-11 16:54:12", "2026-12-12 01:00:00");
+        var second = BackpackScannerReportParser.Parse(secondText, uid, "1.2.0");
+        var secondSave = _store.Save(second);
+        Assert.True(secondSave.CurrentReplaced);
+
+        var current = _store.Load(uid)!;
+        Assert.Equal("2026-12-12 01:00:00", current.ScannedAt);
+        Assert.Equal(4, current.Find("黑晶号角")!.Count);
+
+        var previous = _store.LoadPrevious(uid)!;
+        Assert.Equal("2026-12-11 16:54:12", previous.ScannedAt);
+        Assert.Equal(0, previous.Find("玉玉心羽鲈")!.Count);
+    }
+
+    [Fact]
+    public void Store_IncompleteAttempt_DoesNotReplaceCurrentValidSnapshot()
+    {
+        const string uid = "188806053";
+        var valid = BackpackScannerReportParser.Parse(
+            ReadFixture("backpack-scanner-scan-result-sample.txt"), uid, "1.2.0");
+        _store.Save(valid);
+
+        var incomplete = BackpackScannerReportParser.Parse(
+            ReadFixture("backpack-scanner-cancelled-with-unknown.txt"), uid, "1.2.0");
+        var result = _store.Save(incomplete);
+
+        Assert.False(result.CurrentReplaced);
+        Assert.NotNull(result.AttemptPath);
+        Assert.True(File.Exists(_store.AttemptSnapshotPath(uid)));
+
+        var current = _store.Load(uid)!;
+        Assert.Equal(InventoryReportIntegrity.Usable, current.Integrity);
+        Assert.Equal(4, current.Find("黑晶号角")!.Count);
+        Assert.Equal(0, current.Find("玉玉心羽鲈")!.Count);
+        // 完整样例里本就有「沉重号角」；未替换时仍应是已确认数量，而不是 attempt 里的 Unknown
+        Assert.Equal(InventoryItemState.Confirmed, current.Find("沉重号角")!.State);
+        Assert.Equal(232, current.Find("沉重号角")!.Count);
+
+        var attempt = _store.LoadAttempt(uid)!;
+        Assert.Equal(InventoryReportIntegrity.Incomplete, attempt.Integrity);
+        Assert.Equal(InventoryItemState.Unknown, attempt.Find("沉重号角")!.State);
+        Assert.Null(_store.LoadPrevious(uid));
+    }
+
+    [Fact]
+    public void Store_IsolatesAccountsByUid()
+    {
+        var a = BackpackScannerReportParser.Parse(
+            ReadFixture("backpack-scanner-scan-result-sample.txt"), "188806053");
+        var b = BackpackScannerReportParser.Parse(
+            ReadFixture("backpack-scanner-cancelled-with-unknown.txt"), "206677049");
+        Assert.True(_store.Save(a).CurrentReplaced);
+        Assert.False(_store.Save(b).CurrentReplaced);
+
+        Assert.NotNull(_store.Load("188806053")!.Find("玉玉心羽鲈"));
+        Assert.Null(_store.Load("206677049"));
+        Assert.Equal(InventoryItemState.Unknown, _store.LoadAttempt("206677049")!.Find("沉重号角")!.State);
+    }
+
+    [Fact]
+    public void Ingestor_FromFixtureFile_WritesUsableSnapshot()
+    {
+        const string uid = "188806053";
+        var fixture = Path.Combine(
+            Path.GetDirectoryName(typeof(InventoryStoreTests).Assembly.Location)!,
+            "ServiceTests", "Agent", "Fixtures", "backpack-scanner-scan-result-sample.txt");
+        if (!File.Exists(fixture))
+        {
+            fixture = Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "ServiceTests", "Agent", "Fixtures",
+                "backpack-scanner-scan-result-sample.txt"));
+        }
+
+        var ingestor = new InventorySnapshotIngestor(_store);
+        var result = ingestor.IngestReportFile(uid, fixture, "1.2.0", "content-hash");
+        Assert.True(result.CurrentReplaced);
+        var loaded = _store.Load(uid)!;
+        Assert.Equal("content-hash", loaded.SourceHash);
+        Assert.Equal(4, loaded.Find("黑晶号角")!.Count);
+        Assert.Equal(InventoryReportIntegrity.Usable, loaded.Integrity);
+    }
+
+    [Fact]
+    public void Ingestor_CancelledText_KeepsPriorValidSnapshot()
+    {
+        const string uid = "188806053";
+        var ingestor = new InventorySnapshotIngestor(_store);
+        Assert.True(ingestor.IngestReportText(
+            uid, ReadFixture("backpack-scanner-scan-result-sample.txt")).CurrentReplaced);
+
+        var cancelled = ingestor.IngestReportText(
+            uid, ReadFixture("backpack-scanner-cancelled-with-unknown.txt"));
+        Assert.False(cancelled.CurrentReplaced);
+        Assert.Equal(4, _store.Load(uid)!.Find("黑晶号角")!.Count);
+        Assert.Equal(InventoryReportIntegrity.Incomplete, _store.LoadAttempt(uid)!.Integrity);
+    }
+
+    private static string ReadFixture(string name)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "ServiceTests", "Agent", "Fixtures", name);
+        if (!File.Exists(path))
+        {
+            path = Path.Combine(
+                Path.GetDirectoryName(typeof(InventoryStoreTests).Assembly.Location)!,
+                "ServiceTests", "Agent", "Fixtures", name);
+        }
+        if (!File.Exists(path))
+        {
+            // 源码树回退，避免未复制 Content 时本地调试失败。
+            path = Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "ServiceTests", "Agent", "Fixtures", name));
+        }
+        return File.ReadAllText(path, Encoding.UTF8);
+    }
+}

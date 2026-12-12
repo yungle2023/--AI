@@ -68,7 +68,8 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
         using var semaphore = new SemaphoreSlim(1);
         var runs = new AgentRunService(getInstallRoot: () => _tempRoot, taskSemaphore: semaphore,
             executor: (_, _) => Task.CompletedTask, uidVerifier: new AcceptUid(),
-            planStepExecutor: (_, ct) => Task.Delay(Timeout.Infinite, ct));
+            planStepExecutor: (_, ct) => Task.Delay(Timeout.Infinite, ct),
+            inventoryScanExecutor: (_, _, ct) => Task.Delay(Timeout.Infinite, ct));
 
         var pipe = $"BetterGI.Modular.v2.plan-{Guid.NewGuid():N}.root";
         var session = Process.GetCurrentProcess().SessionId;
@@ -191,8 +192,28 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             var futureDay = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(3)).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             var futureSteps = new[] { new { driverType = PlanService.Builtin, entryRef = "claim_mail", displayName = "领取邮件", enabled = true } };
             _config.AgentAccessConfig.AllowWrite = true;
+            var goals = new { uid, expectedGoalRevision = 0, reserves = new[] { new { name = "摩拉", target = 100L } },
+                characters = Array.Empty<object>() };
+            Assert.True((bool)(await Call("save_goals", goals))["success"]!);
+            var loadedGoals = await Call("get_goals", new { uid });
+            Assert.Equal(1L, (long?)loadedGoals["goals"]!["goalRevision"]);
+            Assert.Equal("unknown", (string?)loadedGoals["reserveBalances"]![0]!["state"]);
+            Assert.Equal("goal_revision_conflict", (string?)(await Call("save_goals", goals))["errorCode"]);
+            foreach (var badReserve in new object[] { new { name = "摩拉" }, new { name = "摩拉", target = "100" } })
+                Assert.Equal("invalid_goals", (string?)(await Call("save_goals",
+                    new { uid, expectedGoalRevision = 1, reserves = new[] { badReserve }, characters = Array.Empty<object>() }))["errorCode"]);
+            var badCharacters = new[] { new { id = "card", name = "角色", groups = new[]
+                { new { name = "突破", materials = new[] { new { name = "材料" } } } } } };
+            Assert.Equal("invalid_goals", (string?)(await Call("save_goals",
+                new { uid, expectedGoalRevision = 1, reserves = Array.Empty<object>(), characters = badCharacters }))["errorCode"]);
+            Assert.Equal(1L, (long?)(await Call("get_goals", new { uid }))["goals"]!["goalRevision"]);
+            var inventory = await Call("get_inventory_snapshot", new { uid, names = new[] { "摩拉" } });
+            Assert.False((bool)inventory["found"]!);
+            Assert.Equal("unknown", (string?)inventory["items"]![0]!["state"]);
             Assert.True((bool)(await Call("save_plan", new { uid, day = futureDay, expectedPlanRevision = 0, steps = futureSteps }))["success"]!);
             _config.AgentAccessConfig.AllowWrite = false;
+            Assert.Equal("agent_write_denied", (string?)(await Call("save_goals", goals with { expectedGoalRevision = 1 }))["errorCode"]);
+            Assert.True((bool)(await Call("get_goals", new { uid }))["success"]!);
             var futurePreflight = await Call("preflight_plan", new { uid, day = futureDay, usePlanDay = true });
             Assert.True((bool)futurePreflight["success"]!, futurePreflight.ToString());
             Assert.Equal(plans.Day(null), (string?)futurePreflight["gameDay"]);
@@ -201,6 +222,19 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             Assert.True((bool)futurePreflight["schedulePassed"]!);
             Assert.True((bool)futurePreflight["canSubmitToday"]!);
             Assert.Contains(futurePreflight["issues"]!, issue => (string?)issue["code"] == "plan_day_differs");
+            var scanRequest = new { uid, clientRequestId = "inventory-scan-1" };
+            _config.AgentAccessConfig.AllowExecute = false;
+            Assert.Equal("agent_execute_denied", (string?)(await Call("scan_inventory", scanRequest))["errorCode"]);
+            _config.AgentAccessConfig.AllowExecute = true;
+            var scan = await Call("scan_inventory", scanRequest);
+            Assert.True((bool)scan["success"]!);
+            Assert.Equal("inventory_scan", (string?)scan["run"]!["runKind"]);
+            var scanId = (string)scan["run"]!["runId"]!;
+            Assert.Equal(scanId, (string?)(await Call("scan_inventory", scanRequest))["run"]!["runId"]);
+            Assert.Equal("client_request_id_conflict", (string?)(await Call("scan_inventory",
+                scanRequest with { uid = "100000001" }))["errorCode"]);
+            Assert.Equal(uid, (string?)(await Call("get_run", new { runId = scanId }))["run"]!["uid"]);
+            Assert.Equal("cancelled", (string?)(await Call("stop_run", new { runId = scanId }))["run"]!["state"]);
             var submitted = await Call("submit_plan", new { uid, day, expectedPlanRevision = 1 });
             Assert.True((bool)submitted["success"]!);
             var runId = (string)submitted["run"]!["runId"]!;

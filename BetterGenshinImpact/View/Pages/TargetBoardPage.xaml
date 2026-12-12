@@ -149,6 +149,7 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <pages:TargetBoardGoals Visibility="{Binding IsLive, Converter={StaticResource VisibleWhenTrue}}" />
                 </StackPanel>
             </ScrollViewer>
 

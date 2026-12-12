@@ -534,13 +534,22 @@ public partial class ScriptService : IScriptService
     // }
 
     internal Task<PlanScriptGroupResult> RunProjectsInPlanScopeAsync(IEnumerable<ScriptGroupProject> projects,
-        string groupName, IReadOnlyDictionary<string, PlanScriptSource> scripts, string accountUid, CancellationToken ct)
+        string groupName, IReadOnlyDictionary<string, PlanScriptSource> scripts, string accountUid, CancellationToken ct,
+        ManagedInventoryScan? inventoryScan = null)
     {
         var runner = new PlanScriptGroupRunner(
             executeProject: async (project, token) =>
             {
                 _triggers.ClearTriggers();
-                await ExecuteProject(project, inPlan: true, token, accountUid);
+                if (inventoryScan is not null && ManagedInventoryScan.IsScanner(project))
+                {
+                    var result = await inventoryScan.RunAsync(accountUid, project,
+                        scanToken => ExecuteProject(project, inPlan: true, scanToken, accountUid), token);
+                    if (result.AttemptPath is not null)
+                        throw new AgentTaskFailureException("inventory_incomplete", "本次库存报告不完整，已保留为最近尝试。");
+                }
+                else
+                    await ExecuteProject(project, inPlan: true, token, accountUid);
             },
             shouldSkip: project => ShouldSkipTask(project, accountUid),
             beforeEach: async token => await _blessingOfTheWelkinMoonTask.Start(token),
@@ -554,6 +563,17 @@ public partial class ScriptService : IScriptService
         ct.ThrowIfCancellationRequested();
         var enabled = PlanScriptGroupRunner.RequireEnabledProjects(projects, groupName);
         return runner.RunAsync(ReloadScriptProjects(enabled, scripts), groupName, ct);
+    }
+
+    internal async Task RunInventoryProjectAsync(string uid, ManagedInventoryScan scan, CancellationToken ct)
+    {
+        var project = new ScriptGroupProject(new ScriptProject(BackpackScannerReportPaths.ScriptFolderName));
+        await _blessingOfTheWelkinMoonTask.Start(ct, checkOutsideResetWindow: true);
+        ct.ThrowIfCancellationRequested();
+        _triggers.ClearTriggers();
+        var result = await scan.RunAsync(uid, project, token => ExecuteProject(project, inPlan: true, token, uid), ct);
+        if (result.AttemptPath is not null)
+            throw new AgentTaskFailureException("inventory_incomplete", "本次库存报告不完整，已保留为最近尝试。");
     }
 
     private async Task ExecuteProject(ScriptGroupProject project, bool inPlan = false, CancellationToken ct = default, string? accountUid = null)

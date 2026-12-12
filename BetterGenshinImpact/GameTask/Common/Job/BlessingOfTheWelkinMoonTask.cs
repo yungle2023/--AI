@@ -17,15 +17,17 @@ public class BlessingOfTheWelkinMoonTask
 {
     public string Name => "自动点击空月祝福";
 
-    public async Task Start(CancellationToken ct)
+    public async Task Start(CancellationToken ct, bool checkOutsideResetWindow = false)
     {
         try
         {
             var t = ServerTimeHelper.GetServerTimeNow().AddMinutes(5);
-            if (t.Hour == 4 && t.Minute < 10)
+            var nearReset = t.Hour == 4 && t.Minute < 10;
+            if (nearReset || checkOutsideResetWindow)
             {
                 using var ra = CaptureToRectArea();
-                if (Bv.IsInBlessingOfTheWelkinMoon(ra) || ra.Find(ElementRecognition.Get("Primogem", ra)).IsExist())
+                if (Bv.IsInBlessingOfTheWelkinMoon(ra) ||
+                    (nearReset && ra.Find(ElementRecognition.Get("Primogem", ra)).IsExist()))
                 {
                     Logger.LogInformation("检测到空月祝福界面，自动点击");
                     GameCaptureRegion.GameRegion1080PPosMove(100, 100);

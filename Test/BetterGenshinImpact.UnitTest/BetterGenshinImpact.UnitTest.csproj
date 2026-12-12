@@ -41,4 +41,8 @@
                  Properties="Configuration=$(Configuration);Platform=x64;PublishDir=$(TargetDir)Automation\" />
     </Target>
 
+
+    <ItemGroup>
+      <None Include="ServiceTests\Agent\Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="ServiceTests\Agent\Fixtures" />
+    </ItemGroup>
 </Project>

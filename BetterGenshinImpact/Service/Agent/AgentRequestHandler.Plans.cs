@@ -26,10 +26,11 @@ internal sealed partial class AgentRequestHandler
                 return InstanceIpcEnvelope.Failure(request, "agent_disabled_by_user", "玩家已暂停外部 AI 接入。");
 
             var operation = request.Operation;
-            if ((operation is AgentOperations.SavePlan or AgentOperations.ImportPlan or AgentOperations.CreateScriptGroup) && !AllowWrite)
+            if ((operation is AgentOperations.SavePlan or AgentOperations.ImportPlan or AgentOperations.CreateScriptGroup or
+                AgentOperations.IngestInventorySnapshot or AgentOperations.SaveGoals) && !AllowWrite)
                 return InstanceIpcEnvelope.Failure(request, "agent_write_denied", "玩家已关闭外部 AI 写入权限。");
             if ((operation is AgentOperations.SubmitPlan or AgentOperations.SubmitPlanBatch or
-                AgentOperations.VerifyAccount or AgentOperations.SwitchAccount) && !AllowExecute)
+                AgentOperations.VerifyAccount or AgentOperations.SwitchAccount or AgentOperations.ScanInventory) && !AllowExecute)
                 return InstanceIpcEnvelope.Failure(request, "agent_execute_denied", "玩家已关闭外部 AI 启动权限。");
 
             var data = request.Data as JObject ?? new JObject();
@@ -47,6 +48,15 @@ internal sealed partial class AgentRequestHandler
                 var token = (source ?? data)[key];
                 if (token is null || token.Type == JTokenType.Null) return null;
                 return token.Type == JTokenType.String ? (string?)token : throw new PlanException(errorCode, $"{key} 必须为字符串。");
+            }
+
+            string[]? ReadFilter(string key)
+            {
+                if (data[key] is null or { Type: JTokenType.Null }) return null;
+                if (data[key] is not JArray items || items.Any(item =>
+                        item.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)item)))
+                    throw new PlanException("invalid_argument", $"{key} 必须为非空字符串组成的数组。");
+                return items.Values<string>().Select(value => value!.Trim()).ToArray();
             }
             long ReadNumber(string key, string code, long? defaultValue = null, JObject? source = null)
             {
@@ -78,6 +88,53 @@ internal sealed partial class AgentRequestHandler
 
             try
             {
+                if (operation == AgentOperations.ScanInventory)
+                {
+                    var scanUid = PlanService.Uid(ReadString("uid", "invalid_uid"));
+                    if (_configService is null) throw new PlanException("not_ready", "BetterGI 配置服务尚未就绪。");
+                    var (scanConfig, scanRevision) = _configService.CaptureFrozenConfig();
+                    return RunReport(_runService.SubmitInventoryScan(scanUid, scanRevision, scanConfig, ReadRequestId()), scanRevision);
+                }
+                if (operation is AgentOperations.GetGoals or AgentOperations.SaveGoals)
+                {
+                    var goals = new GoalService(_plans.UserRoot);
+                    var uidForGoals = ReadString("uid", "invalid_uid");
+                    if (operation == AgentOperations.SaveGoals)
+                    {
+                        if (data["reserves"] is not JArray reserves || data["characters"] is not JArray characters)
+                            throw new PlanException("invalid_goals", "reserves 与 characters 均需提供数组。");
+                        var goalRevision = ReadNumber("expectedGoalRevision", "invalid_goal_revision");
+                        var (reserveGoals, characterGoals) = ReadGoalInput(reserves, characters);
+                        var saved = goals.Save(uidForGoals, goalRevision, reserveGoals, characterGoals);
+                        return InstanceIpcEnvelope.Response(request, saved);
+                    }
+                    return InstanceIpcEnvelope.Response(request, goals.Get(uidForGoals));
+                }
+                if (operation == AgentOperations.GetInventorySnapshot)
+                {
+                    var inventoryUid = ReadString("uid") ?? throw new PlanException("invalid_uid", "请输入无前导零的 9 至 10 位 UID。");
+                    var query = new InventoryQueryService(_plans.UserRoot);
+                    var report = query.Get(inventoryUid, ReadFilter("names"), ReadFilter("tabs"));
+                    return report.Success
+                        ? InstanceIpcEnvelope.Response(request, report)
+                        : InstanceIpcEnvelope.Failure(request, report.ErrorCode!, report.ErrorMessage!, report);
+                }
+
+                if (operation == AgentOperations.IngestInventorySnapshot)
+                {
+                    if (_isTaskBusy()) throw new PlanException("task_busy", "请等待当前游戏任务结束后再导入库存。");
+                    var runId = ReadString("runId") ?? throw new PlanException("invalid_argument", "runId 不能为空。");
+                    var accountName = ReadString("accountName");
+                    var reportPath = ReadString("reportPath");
+                    var ingest = new InventoryIngestService(
+                        _plans.UserRoot,
+                        id => _runService.GetRun(id),
+                        () => _runService.ListKnownRuns());
+                    var report = ingest.Ingest(runId, accountName, reportPath);
+                    return report.Success
+                        ? InstanceIpcEnvelope.Response(request, report)
+                        : InstanceIpcEnvelope.Failure(request, report.ErrorCode!, report.ErrorMessage!, report);
+                }
                 if (operation is AgentOperations.VerifyAccount or AgentOperations.SwitchAccount)
                 {
                     var expectedUid = ReadString("uid", "invalid_uid");
@@ -250,6 +307,48 @@ internal sealed partial class AgentRequestHandler
             }
         }
         return await RunOnUiDispatcherAsync(request, Access, "BetterGI 界面未及时处理计划请求。", ct).ConfigureAwait(false);
+    }
+
+    private static (ReserveGoal[] Reserves, CharacterGoal[] Characters) ReadGoalInput(JArray reserves, JArray characters)
+    {
+        static JObject ReadObject(JToken token, params (string Key, JTokenType Type, bool Required)[] fields)
+        {
+            if (token is not JObject value)
+                throw new PlanException("invalid_goals", "储备、角色、分组和材料项均须为对象。");
+            foreach (var (key, type, required) in fields)
+            {
+                var field = value[key];
+                if (!required && (field is null || field.Type == JTokenType.Null)) continue;
+                if (field?.Type != type)
+                    throw new PlanException("invalid_goals", $"目标字段 {key} 必须为 {type}。");
+            }
+            return value;
+        }
+
+        foreach (var reserve in reserves)
+            ReadObject(reserve, ("name", JTokenType.String, true), ("target", JTokenType.Integer, true));
+        foreach (var character in characters)
+        {
+            var goal = ReadObject(character, ("id", JTokenType.String, true), ("name", JTokenType.String, true),
+                ("progress", JTokenType.String, false), ("archived", JTokenType.Boolean, false), ("groups", JTokenType.Array, true));
+            foreach (var group in (JArray)goal["groups"]!)
+            {
+                var materials = ReadObject(group, ("name", JTokenType.String, true), ("materials", JTokenType.Array, true));
+                foreach (var material in (JArray)materials["materials"]!)
+                    ReadObject(material, ("name", JTokenType.String, true), ("required", JTokenType.Integer, true),
+                        ("note", JTokenType.String, false), ("noteScannedAt", JTokenType.String, false),
+                        ("actionKind", JTokenType.String, false), ("linkedEntryRef", JTokenType.String, false),
+                        ("linkedStepId", JTokenType.String, false));
+            }
+        }
+        try
+        {
+            return (reserves.ToObject<ReserveGoal[]>()!, characters.ToObject<CharacterGoal[]>()!);
+        }
+        catch (Exception ex) when (ex is JsonException or OverflowException)
+        {
+            throw new PlanException("invalid_goals", "无法解析目标字段，请检查整数范围和字段类型。");
+        }
     }
 
     private static object? PlanForWire(AgentAccountPlan? plan, PlanService plans, Lazy<AllConfig?> defaults)

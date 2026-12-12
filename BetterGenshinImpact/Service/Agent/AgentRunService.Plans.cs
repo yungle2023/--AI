@@ -325,7 +325,47 @@ public sealed partial class AgentRunService
         }
 
         var scripts = (ScriptService)App.GetService<IScriptService>()!;
-        return scripts.RunProjectsInPlanScopeAsync(group.Projects, step.EntryRef, input.Scripts, input.Plan.Uid, ct);
+        return scripts.RunProjectsInPlanScopeAsync(group.Projects, step.EntryRef, input.Scripts, input.Plan.Uid, ct,
+            CreateManagedInventoryScan());
+    }
+
+    private ManagedInventoryScan CreateManagedInventoryScan() =>
+        new(new InventorySnapshotIngestor(), async (uid, token) =>
+        {
+            await AccountMainUi.WaitAsync(token);
+            await _uidVerifier.VerifyAsync(uid, token);
+        }, Global.ScriptPath(), (save, token) =>
+        {
+            lock (_sync)
+            {
+                if (_activeRun is not { StopRequested: false } run || run.Cts.Token != token)
+                    throw new OperationCanceledException(token);
+                token.ThrowIfCancellationRequested();
+                return save();
+            }
+        });
+
+    private async Task ExecuteInventoryScanAsync(string uid, AllConfig config, CancellationToken ct)
+    {
+        if (!System.IO.File.Exists(System.IO.Path.Combine(Global.ScriptPath(),
+                BackpackScannerReportPaths.ScriptFolderName, "manifest.json")))
+            throw new AgentTaskFailureException("inventory_scanner_missing",
+                "请先在脚本仓库安装 BackpackScanner，再扫描背包。");
+
+        // Leave the auto-enter trigger active until the game has reached a playable screen.
+        await EnsureGameRuntimeReadyAsync(config, true, ct, existingWin32GameOnly: true, allowWelkinScreen: true);
+        var runner = new TaskRunner();
+        RunnerContext.Instance.Clear();
+        runner.Init();
+        try
+        {
+            var scripts = (ScriptService)App.GetService<IScriptService>()!;
+            await scripts.RunInventoryProjectAsync(uid, CreateManagedInventoryScan(), ct);
+        }
+        finally
+        {
+            runner.End();
+        }
     }
 
     private async Task RunPlanStepAsync(FrozenPlan input, AllConfig config, AgentPlanStep step, CancellationToken ct)

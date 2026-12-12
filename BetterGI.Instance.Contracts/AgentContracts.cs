@@ -28,6 +28,11 @@ public static class AgentOperations
     public const string ListRuns = "agent.listRuns";
     public const string VerifyAccount = "agent.verifyAccount";
     public const string SwitchAccount = "agent.switchAccount";
+    public const string IngestInventorySnapshot = "agent.ingestInventorySnapshot";
+    public const string GetInventorySnapshot = "agent.getInventorySnapshot";
+    public const string ScanInventory = "agent.scanInventory";
+    public const string GetGoals = "agent.getGoals";
+    public const string SaveGoals = "agent.saveGoals";
 
     public static readonly string[] Supported =
     [
@@ -49,7 +54,12 @@ public static class AgentOperations
         SubmitPlanBatch,
         ListRuns,
         VerifyAccount,
-        SwitchAccount
+        SwitchAccount,
+        IngestInventorySnapshot,
+        GetInventorySnapshot,
+        ScanInventory,
+        GetGoals,
+        SaveGoals,
     ];
 }
 
