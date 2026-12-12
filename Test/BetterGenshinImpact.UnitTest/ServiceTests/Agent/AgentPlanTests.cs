@@ -34,6 +34,48 @@ public sealed class AgentPlanTests : IDisposable
     }
 
     [Fact]
+    public void BoardShowsReadOnlyMaterialBalancesAndEditsOnlyCommonReserveCards()
+    {
+        _plans.Register(Uid);
+        var goals = new GoalService(_plans.UserRoot);
+        var group = new MaterialGoalGroup("突破", [new("摩拉", 110), new("祝圣油膏", 2), new("未知材料", 1)]);
+        goals.Save(Uid, 0, [new("摩拉", 200), new("已有自定义物资", 3)],
+            [new CharacterGoal("one", "角色", null, false, [group])]);
+        new InventoryStore(_plans.UserRoot).Save(new InventorySnapshot
+        {
+            Uid = Uid, Integrity = InventoryReportIntegrity.Usable,
+            Items = [new("摩拉", InventoryItemState.Confirmed, 100, null),
+                new("祝圣油膏", InventoryItemState.ConfirmedAbsent, 0, null)]
+        });
+        using var slot = new SemaphoreSlim(1);
+        var runs = new AgentRunService(() => _root, taskSemaphore: slot, executor: (_, _) => Task.CompletedTask);
+        var board = new TargetBoardViewModel(_plans, runs, config: null);
+        board.OnNavigatedTo();
+        try
+        {
+            var material = Assert.Single(Assert.Single(Assert.Single(board.GoalAccounts).Active).MaterialGroups);
+            Assert.Contains("缺 10", material.Materials[0].Summary);
+            Assert.Contains("未持有", material.Materials[1].Summary);
+            Assert.Contains("待核验", material.Materials[2].Summary);
+
+            board.EditReservesCommand.Execute(Uid);
+            Assert.Equal(["摩拉", "大英雄的经验", "精锻用魔矿", "祝圣精华", "祝圣油膏", "智识之冕"],
+                board.ReserveDraft.Select(card => card.Name));
+            Assert.Equal("200", board.ReserveDraft[0].Amount);
+            board.ReserveDraft[0].Amount = "";
+            board.ReserveDraft.Single(card => card.Name == "精锻用魔矿").Amount = "42";
+            board.SaveGoalEditCommand.Execute(null);
+
+            var saved = goals.GetSaved(Uid);
+            Assert.DoesNotContain(saved.Reserves, reserve => reserve.Name == "摩拉");
+            Assert.Contains(new ReserveGoal("精锻用魔矿", 42), saved.Reserves);
+            Assert.Contains(new ReserveGoal("已有自定义物资", 3), saved.Reserves);
+            Assert.Equal(group.Materials, Assert.Single(saved.Characters).Groups[0].Materials);
+        }
+        finally { board.OnNavigatedFrom(); }
+    }
+
+    [Fact]
     public void BoardAccountOrderPersistsAndGoalFilterKeepsEditsWithTheSelectedUid()
     {
         const string first = "188806053";

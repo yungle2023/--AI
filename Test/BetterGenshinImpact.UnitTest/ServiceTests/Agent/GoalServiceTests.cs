@@ -38,6 +38,14 @@ public sealed class GoalServiceTests : IDisposable
         }]);
         Assert.Equal(100, changed.Characters[0].Groups[0].Materials[0].Required);
         Assert.Empty(service.Get(Uid).CharacterBalances[0].Materials);
+        new InventoryStore(_root).Save(new InventorySnapshot
+        {
+            Uid = Uid, Integrity = InventoryReportIntegrity.Usable,
+            Items = [new("摩拉", InventoryItemState.Confirmed, 30, null)]
+        });
+        var pending = Assert.Single(service.Get(Uid, includePendingInventory: true).CharacterBalances[0].Materials);
+        Assert.Equal(30, pending.Count);
+        Assert.Null(pending.Missing);
 
         var legacyPayload = card with { TrainingTarget = null, NeedsMaterialReview = null };
         var legacySaved = service.Save(Uid, 2, [], [legacyPayload]);

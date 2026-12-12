@@ -151,6 +151,7 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - `get_goals(uid)` 返回 `goals`（含 `goalRevision`、`reserves` 和 `characters`）、库存扫描时间及逐项三态对账。`save_goals(uid, expectedGoalRevision, reserves, characters)` 提交完整目标版本，冲突返回 `goal_revision_conflict`。
 - 储备用 `{name,target}` 表示至少持有量。角色卡包含 `id`、`name`、`progress`、`archived`、`groups`，并可附 `trainingTarget` 和 `needsMaterialReview`。玩家用 `trainingTarget` 保存想达到的等级，字段为 `level`、`normalAttack`、`elementalSkill`、`elementalBurst`，已填写的字段为正整数。含养成目标的卡片可先保存空 `groups`，旧版材料卡兼容读取。
 - 玩家变更目标后，`needsMaterialReview=true` 表示现有材料需重新核算，读取时该卡的 `characterBalances.materials` 为空。AI 应保留卡片的 `trainingTarget`，核算后保存新的 `groups` 与 `needsMaterialReview=false`。每组为 `{name,materials}`，`required` 表示从当前练度到目标还需消耗的总量，未扣库存。`target` 和 `required` 均须显式传非负 JSON 整数。材料项可附 `note`、`noteScannedAt`、`actionKind`、`linkedEntryRef` 及 `linkedStepId`。
+- 看板的角色卡可展开只读材料明细。目标变更后仍可查已知持有量，缺口等待 AI 更新后恢复。长期储备的玩家编辑器提供常用物资小卡，已有自定义储备仍可由 MCP 维护。
 - 外部 AI 或玩家负责展开配方、统筹共享材料和安排日期。看板从现有日计划汇总按服务器游戏日计算的本周剩余安排。
 
 ## Windows 启动授权

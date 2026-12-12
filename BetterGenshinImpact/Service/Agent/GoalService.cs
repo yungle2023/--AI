@@ -35,12 +35,10 @@ internal sealed class GoalService
         _inventory = new InventoryStore(_userRoot);
     }
 
-    internal GoalView Get(string? uid)
+    internal GoalView Get(string? uid, bool includePendingInventory = false)
     {
-        var normalized = PlanService.Uid(uid);
-        AccountGoals goals;
-        lock (Gate) goals = Read(normalized);
-        var snapshot = _inventory.Load(normalized);
+        var goals = GetSaved(uid);
+        var snapshot = _inventory.Load(goals.Uid);
         var items = snapshot?.Items.ToLookup(i => i.Name, StringComparer.Ordinal);
 
         MaterialBalance Balance(string name, long target)
@@ -57,9 +55,23 @@ internal sealed class GoalService
         }
 
         return new(goals, snapshot?.ScannedAt, snapshot?.SourceHash, goals.Reserves.Select(r => Balance(r.Name, r.Target)).ToArray(),
-            goals.Characters.Select(c => new CharacterGoalBalance(c.Id,
-                c.NeedsMaterialReview == true ? [] :
-                    c.Groups.SelectMany(g => g.Materials).Select(m => Balance(m.Name, m.Required)).ToArray())).ToArray());
+            goals.Characters.Select(card =>
+            {
+                if (card.NeedsMaterialReview == true && !includePendingInventory)
+                    return new CharacterGoalBalance(card.Id, []);
+                var rows = card.Groups.SelectMany(group => group.Materials).Select(material =>
+                {
+                    var balance = Balance(material.Name, material.Required);
+                    return card.NeedsMaterialReview == true ? balance with { Missing = null } : balance;
+                }).ToArray();
+                return new CharacterGoalBalance(card.Id, rows);
+            }).ToArray());
+    }
+
+    internal AccountGoals GetSaved(string? uid)
+    {
+        var normalized = PlanService.Uid(uid);
+        lock (Gate) return Read(normalized);
     }
 
     internal AccountGoals Save(string? uid, long expectedGoalRevision, ReserveGoal[] reserves, CharacterGoal[] characters)

@@ -8,14 +8,29 @@
         <ItemsPanelTemplate x:Key="GoalGrid">
             <pages:BoardCardGrid PreferredCellWidth="300" BalanceRows="True" />
         </ItemsPanelTemplate>
-        <DataTemplate x:Key="ReserveRow">
-            <StackPanel Margin="0,0,10,8">
+        <ItemsPanelTemplate x:Key="ReserveGrid">
+            <pages:BoardCardGrid PreferredCellWidth="180" />
+        </ItemsPanelTemplate>
+        <DataTemplate x:Key="ReserveCard">
+            <ui:Card Margin="0,0,8,8" Padding="12" VerticalAlignment="Stretch">
+                <StackPanel>
+                    <ui:TextBlock FontTypography="BodyStrong" Text="{Binding Name}" TextWrapping="Wrap" />
+                    <ui:TextBlock FontTypography="Subtitle" Text="{Binding Count}" Margin="0,4,0,2" />
+                    <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Margin="0,0,0,5"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    <ProgressBar Height="5" Maximum="100" Value="{Binding Percent, Mode=OneWay}" />
+                </StackPanel>
+            </ui:Card>
+        </DataTemplate>
+        <DataTemplate x:Key="RoleMaterial">
+            <StackPanel Margin="0,0,0,6">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding Summary}" Margin="10,0,0,0"
+                    <TextBlock DockPanel.Dock="Right" Margin="8,0,0,0" Text="{Binding Summary}"
                                Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                     <TextBlock Text="{Binding Name}" TextWrapping="Wrap" />
                 </DockPanel>
-                <ProgressBar Height="5" Maximum="100" Value="{Binding Percent, Mode=OneWay}" Margin="0,4,0,0" />
+                <ProgressBar Height="4" Maximum="100" Value="{Binding Percent, Mode=OneWay}" Margin="0,4,0,0"
+                             Visibility="{Binding ShowProgress, Converter={StaticResource VisibleWhenTrue}}" />
             </StackPanel>
         </DataTemplate>
         <DataTemplate x:Key="CharacterCard">
@@ -35,11 +50,28 @@
                                    IsEnabled="{Binding DataContext.CanSelectGoalAccount, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
                                    Command="{Binding DataContext.ToggleGoalArchiveCommand, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
                                    CommandParameter="{Binding}" />
-                        <ui:Button Content="删除目标" Margin="0,0,0,4"
+                        <ui:Button Content="删除目标" Margin="0,0,6,4"
                                    IsEnabled="{Binding DataContext.CanSelectGoalAccount, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
                                    Command="{Binding DataContext.DeleteGoalCommand, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
                                    CommandParameter="{Binding}" />
+                        <ToggleButton x:Name="MaterialDetailsToggle" Content="材料明细" Padding="10,5" Margin="0,0,0,4" />
                     </WrapPanel>
+                    <StackPanel Margin="0,8,0,0"
+                                Visibility="{Binding IsChecked, ElementName=MaterialDetailsToggle, Converter={StaticResource VisibleWhenTrue}}">
+                        <TextBlock Text="{Binding EmptyMaterialsMessage}" TextWrapping="Wrap"
+                                   Visibility="{Binding HasNoMaterials, Converter={StaticResource VisibleWhenTrue}}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <ItemsControl ItemsSource="{Binding MaterialGroups}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,0,0,4">
+                                        <ui:TextBlock FontTypography="BodyStrong" Text="{Binding Name}" Margin="0,0,0,5" />
+                                        <ItemsControl ItemsSource="{Binding Materials}" ItemTemplate="{StaticResource RoleMaterial}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
                 </StackPanel>
             </ui:Card>
         </DataTemplate>
@@ -121,28 +153,23 @@
                                Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
                 <StackPanel Visibility="{Binding EditingReserveGoal, Converter={StaticResource VisibleWhenTrue}}">
-                    <ItemsControl ItemsSource="{Binding GoalDraft}">
+                    <ItemsControl ItemsSource="{Binding ReserveDraft}" ItemsPanel="{StaticResource ReserveGrid}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Grid Margin="0,3,0,4">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <ComboBox IsEditable="True" Margin="0,0,8,0" AutomationProperties.Name="储备物品"
-                                              ItemsSource="{Binding DataContext.MaterialChoices, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
-                                              Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" />
-                                    <ui:TextBox Grid.Column="1" Text="{Binding Amount, UpdateSourceTrigger=PropertyChanged}"
-                                                PlaceholderText="目标数量" Width="105" Margin="0,0,8,0" />
-                                    <ui:Button Grid.Column="2" Content="移除"
-                                               Command="{Binding DataContext.RemoveGoalRowCommand, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
-                                               CommandParameter="{Binding}" />
-                                </Grid>
+                                <ui:Card Padding="12" Margin="0,0,8,8" VerticalAlignment="Stretch">
+                                    <StackPanel>
+                                        <ui:TextBlock Text="{Binding Name}" FontTypography="BodyStrong" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding Use}" Margin="0,2,0,7"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        <ui:TextBox Text="{Binding Amount, UpdateSourceTrigger=PropertyChanged}"
+                                                    PlaceholderText="目标数量" AutomationProperties.Name="{Binding Name}" />
+                                    </StackPanel>
+                                </ui:Card>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <ui:Button Content="加一项" Command="{Binding AddGoalRowCommand}" Margin="0,4,0,0" />
+                    <TextBlock Text="留空表示不设置该物资的储备目标。" Margin="0,0,0,4" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
                 <WrapPanel Margin="0,6,0,0">
                     <ui:Button Content="保存目标" Command="{Binding SaveGoalEditCommand}" Margin="0,0,6,0" />
@@ -180,8 +207,8 @@
                             <TextBlock Text="暂无储备目标" Margin="0,0,0,8"
                                        Visibility="{Binding HasNoReserves, Converter={StaticResource VisibleWhenTrue}}"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                            <ItemsControl ItemsSource="{Binding Reserves}" ItemTemplate="{StaticResource ReserveRow}"
-                                          ItemsPanel="{StaticResource GoalGrid}" />
+                            <ItemsControl ItemsSource="{Binding Reserves}" ItemTemplate="{StaticResource ReserveCard}"
+                                          ItemsPanel="{StaticResource ReserveGrid}" />
                             <ui:TextBlock Text="角色养成" FontTypography="BodyStrong" Margin="0,0,0,4" />
                             <TextBlock Text="暂无角色目标" Margin="0,0,0,8"
                                        Visibility="{Binding HasNoGoals, Converter={StaticResource VisibleWhenTrue}}"
