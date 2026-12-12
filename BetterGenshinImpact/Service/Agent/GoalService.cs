@@ -21,7 +21,10 @@ internal sealed record AccountGoals(string Uid, long GoalRevision, ReserveGoal[]
 internal sealed record MaterialBalance(string Name, long Target, string State, int? Count, long? Missing);
 internal sealed record CharacterGoalBalance(string Id, MaterialBalance[] Materials);
 internal sealed record GoalView(AccountGoals Goals, string? ScannedAt, string? SourceHash, MaterialBalance[] ReserveBalances,
-    CharacterGoalBalance[] CharacterBalances);
+    CharacterGoalBalance[] CharacterBalances)
+{
+    internal InventorySnapshot? Inventory { get; init; }
+}
 
 internal sealed class GoalService
 {
@@ -38,7 +41,7 @@ internal sealed class GoalService
     internal GoalView Get(string? uid, bool includePendingInventory = false)
     {
         var goals = GetSaved(uid);
-        var snapshot = _inventory.Load(goals.Uid);
+        var snapshot = LoadInventory(goals.Uid);
         var items = snapshot?.Items.ToLookup(i => i.Name, StringComparer.Ordinal);
 
         MaterialBalance Balance(string name, long target)
@@ -65,8 +68,10 @@ internal sealed class GoalService
                     return card.NeedsMaterialReview == true ? balance with { Missing = null } : balance;
                 }).ToArray();
                 return new CharacterGoalBalance(card.Id, rows);
-            }).ToArray());
+            }).ToArray()) { Inventory = snapshot };
     }
+
+    internal InventorySnapshot? LoadInventory(string uid) => _inventory.Load(uid);
 
     internal AccountGoals GetSaved(string? uid)
     {

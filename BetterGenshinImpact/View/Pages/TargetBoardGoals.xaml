@@ -9,29 +9,63 @@
             <pages:BoardCardGrid PreferredCellWidth="300" BalanceRows="True" />
         </ItemsPanelTemplate>
         <ItemsPanelTemplate x:Key="ReserveGrid">
-            <pages:BoardCardGrid PreferredCellWidth="180" />
+            <pages:BoardCardGrid PreferredCellWidth="220" />
         </ItemsPanelTemplate>
+        <ItemsPanelTemplate x:Key="MaterialGroupsPanel">
+            <WrapPanel />
+        </ItemsPanelTemplate>
+        <Style x:Key="MaterialNumber" TargetType="TextBlock">
+            <Setter Property="MinWidth" Value="48" />
+            <Setter Property="MaxWidth" Value="76" />
+            <Setter Property="Margin" Value="8,0,0,0" />
+            <Setter Property="TextAlignment" Value="Right" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+        </Style>
         <DataTemplate x:Key="ReserveCard">
             <ui:Card Margin="0,0,8,8" Padding="12" VerticalAlignment="Stretch">
                 <StackPanel>
                     <ui:TextBlock FontTypography="BodyStrong" Text="{Binding Name}" TextWrapping="Wrap" />
-                    <ui:TextBlock FontTypography="Subtitle" Text="{Binding Count}" Margin="0,4,0,2" />
-                    <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Margin="0,0,0,5"
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <ProgressBar Height="5" Maximum="100" Value="{Binding Percent, Mode=OneWay}" />
+                    <ItemsControl ItemsSource="{Binding Items}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,6,0,0">
+                                    <ui:TextBlock FontTypography="BodyStrong" Text="{Binding Label}" TextWrapping="Wrap"
+                                                  Visibility="{Binding HasLabel, Converter={StaticResource VisibleWhenTrue}}" />
+                                    <WrapPanel Margin="0,3,0,0">
+                                        <TextBlock Text="{Binding Held, StringFormat='持有 {0}'}" Margin="0,0,8,0" />
+                                        <TextBlock Text="{Binding Gap, StringFormat='缺口 {0}'}"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    </WrapPanel>
+                                    <TextBlock Text="{Binding Target, StringFormat='目标 {0}'}" Margin="0,2,0,0"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    <ProgressBar Height="4" Maximum="100" Margin="0,5,0,0"
+                                                 Value="{Binding Percent, Mode=OneWay, TargetNullValue=0}"
+                                                 Visibility="{Binding ShowProgress, Converter={StaticResource VisibleWhenTrue}}" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </ui:Card>
         </DataTemplate>
         <DataTemplate x:Key="RoleMaterial">
-            <StackPanel Margin="0,0,0,6">
-                <DockPanel>
-                    <TextBlock DockPanel.Dock="Right" Margin="8,0,0,0" Text="{Binding Summary}"
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+            <Grid Margin="0,2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="MaterialName" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="MaterialHeld" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="MaterialRequired" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="MaterialGap" />
+                </Grid.ColumnDefinitions>
+                <StackPanel MaxWidth="144">
                     <TextBlock Text="{Binding Name}" TextWrapping="Wrap" />
-                </DockPanel>
-                <ProgressBar Height="4" Maximum="100" Value="{Binding Percent, Mode=OneWay}" Margin="0,4,0,0"
-                             Visibility="{Binding ShowProgress, Converter={StaticResource VisibleWhenTrue}}" />
-            </StackPanel>
+                    <TextBlock Text="手动获取" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Visibility="{Binding Manual, Converter={StaticResource VisibleWhenTrue}}" />
+                </StackPanel>
+                <TextBlock Grid.Column="1" Style="{StaticResource MaterialNumber}" Text="{Binding Held}" />
+                <TextBlock Grid.Column="2" Style="{StaticResource MaterialNumber}" Text="{Binding Required}" />
+                <TextBlock Grid.Column="3" Style="{StaticResource MaterialNumber}" Text="{Binding Gap}" />
+            </Grid>
         </DataTemplate>
         <DataTemplate x:Key="CharacterCard">
             <ui:Card Padding="12" Margin="0,0,10,8" VerticalAlignment="Top">
@@ -61,13 +95,28 @@
                         <TextBlock Text="{Binding EmptyMaterialsMessage}" TextWrapping="Wrap"
                                    Visibility="{Binding HasNoMaterials, Converter={StaticResource VisibleWhenTrue}}"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                        <ItemsControl ItemsSource="{Binding MaterialGroups}">
+                        <ItemsControl ItemsSource="{Binding MaterialGroups}" ItemsPanel="{StaticResource MaterialGroupsPanel}"
+                                      Grid.IsSharedSizeScope="True">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <StackPanel Margin="0,0,0,4">
-                                        <ui:TextBlock FontTypography="BodyStrong" Text="{Binding Name}" Margin="0,0,0,5" />
-                                        <ItemsControl ItemsSource="{Binding Materials}" ItemTemplate="{StaticResource RoleMaterial}" />
-                                    </StackPanel>
+                                    <Border Margin="0,0,8,8" Padding="10,8" CornerRadius="6" BorderThickness="1"
+                                            BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="MaterialName" />
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="MaterialHeld" />
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="MaterialRequired" />
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="MaterialGap" />
+                                                </Grid.ColumnDefinitions>
+                                                <ui:TextBlock FontTypography="BodyStrong" Text="{Binding Name}" TextWrapping="Wrap" MaxWidth="144" />
+                                                <TextBlock Grid.Column="1" Style="{StaticResource MaterialNumber}" Text="持有" />
+                                                <TextBlock Grid.Column="2" Style="{StaticResource MaterialNumber}" Text="需求" />
+                                                <TextBlock Grid.Column="3" Style="{StaticResource MaterialNumber}" Text="缺口" />
+                                            </Grid>
+                                            <ItemsControl ItemsSource="{Binding Materials}" ItemTemplate="{StaticResource RoleMaterial}" />
+                                        </StackPanel>
+                                    </Border>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
@@ -159,10 +208,26 @@
                                 <ui:Card Padding="12" Margin="0,0,8,8" VerticalAlignment="Stretch">
                                     <StackPanel>
                                         <ui:TextBlock Text="{Binding Name}" FontTypography="BodyStrong" TextWrapping="Wrap" />
-                                        <TextBlock Text="{Binding Use}" Margin="0,2,0,7"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                        <ui:TextBox Text="{Binding Amount, UpdateSourceTrigger=PropertyChanged}"
-                                                    PlaceholderText="目标数量" AutomationProperties.Name="{Binding Name}" />
+                                        <ItemsControl ItemsSource="{Binding Items}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Margin="0,7,0,0">
+                                                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Margin="0,0,0,4"
+                                                                   Visibility="{Binding HasLabel, Converter={StaticResource VisibleWhenTrue}}" />
+                                                        <DockPanel>
+                                                            <TextBlock DockPanel.Dock="Left" Text="目标" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                            <ui:TextBox Text="{Binding Amount, UpdateSourceTrigger=PropertyChanged}"
+                                                                        AutomationProperties.Name="{Binding Name, StringFormat='储备目标 {0}'}" />
+                                                        </DockPanel>
+                                                        <WrapPanel Margin="0,4,0,0">
+                                                            <TextBlock Text="{Binding Held, StringFormat='持有 {0}'}" Margin="0,0,8,0" />
+                                                            <TextBlock Text="{Binding Gap, StringFormat='缺口 {0}'}"
+                                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                        </WrapPanel>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
                                     </StackPanel>
                                 </ui:Card>
                             </DataTemplate>

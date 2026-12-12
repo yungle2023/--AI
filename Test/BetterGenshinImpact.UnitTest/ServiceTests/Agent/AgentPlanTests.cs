@@ -38,13 +38,14 @@ public sealed class AgentPlanTests : IDisposable
     {
         _plans.Register(Uid);
         var goals = new GoalService(_plans.UserRoot);
-        var group = new MaterialGoalGroup("突破", [new("摩拉", 110), new("祝圣油膏", 2), new("未知材料", 1)]);
-        goals.Save(Uid, 0, [new("摩拉", 200), new("已有自定义物资", 3)],
+        var group = new MaterialGoalGroup("材料", [new("摩拉", 110), new("祝圣油膏", 2), new("未知材料", 1), new("智识之冕", 1)]);
+        goals.Save(Uid, 0, [new("摩拉", 200), new("祝圣精华", 7), new("已有自定义物资", 3), new("智识之冕", 1)],
             [new CharacterGoal("one", "角色", null, false, [group])]);
         new InventoryStore(_plans.UserRoot).Save(new InventorySnapshot
         {
             Uid = Uid, Integrity = InventoryReportIntegrity.Usable,
             Items = [new("摩拉", InventoryItemState.Confirmed, 100, null),
+                new("祝圣精华", InventoryItemState.Confirmed, 4, null),
                 new("祝圣油膏", InventoryItemState.ConfirmedAbsent, 0, null)]
         });
         using var slot = new SemaphoreSlim(1);
@@ -53,24 +54,55 @@ public sealed class AgentPlanTests : IDisposable
         board.OnNavigatedTo();
         try
         {
-            var material = Assert.Single(Assert.Single(Assert.Single(board.GoalAccounts).Active).MaterialGroups);
-            Assert.Contains("缺 10", material.Materials[0].Summary);
-            Assert.Contains("未持有", material.Materials[1].Summary);
-            Assert.Contains("待核验", material.Materials[2].Summary);
+            var account = Assert.Single(board.GoalAccounts);
+            var character = Assert.Single(account.Active);
+            var material = Assert.Single(character.MaterialGroups);
+            Assert.Equal(new GoalMaterialProgress("摩拉", "100", "110", "10", false), material.Materials[0]);
+            Assert.Equal(new GoalMaterialProgress("祝圣油膏", "0", "2", "2", false), material.Materials[1]);
+            Assert.Equal(new GoalMaterialProgress("未知材料", "待核验", "1", "待核验", false), material.Materials[2]);
+            Assert.True(material.Materials[3].Manual);
+            Assert.DoesNotContain(account.Reserves, card => card.Name == "智识之冕");
+            var artifactStock = Assert.Single(account.Reserves, card => card.Name == "圣遗物经验");
+            Assert.Equal(("4", "7", "3"), (artifactStock.Items[0].Held, artifactStock.Items[0].Target, artifactStock.Items[0].Gap));
+            Assert.Equal(("0", "—", "—"), (artifactStock.Items[1].Held, artifactStock.Items[1].Target, artifactStock.Items[1].Gap));
 
             board.EditReservesCommand.Execute(Uid);
-            Assert.Equal(["摩拉", "大英雄的经验", "精锻用魔矿", "祝圣精华", "祝圣油膏", "智识之冕"],
+            Assert.Equal(["摩拉", "大英雄的经验", "精锻用魔矿", "圣遗物经验"],
                 board.ReserveDraft.Select(card => card.Name));
-            Assert.Equal("200", board.ReserveDraft[0].Amount);
-            board.ReserveDraft[0].Amount = "";
-            board.ReserveDraft.Single(card => card.Name == "精锻用魔矿").Amount = "42";
+            var mora = Assert.Single(board.ReserveDraft[0].Items);
+            Assert.Equal(("100", "200", "100"), (mora.Held, mora.Amount, mora.Gap));
+            var changes = new List<string?>();
+            mora.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+            mora.Amount = "250";
+            Assert.Equal("150", mora.Gap);
+            Assert.Contains(nameof(GoalReserveDraft.Gap), changes);
+            mora.Amount = "40";
+            Assert.Equal("0", mora.Gap);
+            mora.Amount = "";
+            Assert.Equal("—", mora.Gap);
+            var ore = Assert.Single(board.ReserveDraft.Single(card => card.Name == "精锻用魔矿").Items);
+            ore.Amount = "42";
+            Assert.Equal(("待核验", "待核验"), (ore.Held, ore.Gap));
+            var bottles = board.ReserveDraft.Single(card => card.Name == "圣遗物经验").Items;
+            Assert.Equal(["祝圣精华", "祝圣油膏"], bottles.Select(item => item.Name));
+            bottles[1].Amount = "5";
+            Assert.Equal("5", bottles[1].Gap);
             board.SaveGoalEditCommand.Execute(null);
 
             var saved = goals.GetSaved(Uid);
             Assert.DoesNotContain(saved.Reserves, reserve => reserve.Name == "摩拉");
             Assert.Contains(new ReserveGoal("精锻用魔矿", 42), saved.Reserves);
             Assert.Contains(new ReserveGoal("已有自定义物资", 3), saved.Reserves);
+            Assert.Contains(new ReserveGoal("智识之冕", 1), saved.Reserves);
+            Assert.Contains(new ReserveGoal("祝圣精华", 7), saved.Reserves);
+            Assert.Contains(new ReserveGoal("祝圣油膏", 5), saved.Reserves);
             Assert.Equal(group.Materials, Assert.Single(saved.Characters).Groups[0].Materials);
+
+            board.EditGoalCommand.Execute(character);
+            board.TargetLevel = "90";
+            board.SaveGoalEditCommand.Execute(null);
+            var pending = Assert.Single(Assert.Single(board.GoalAccounts).Active).MaterialGroups[0].Materials[0];
+            Assert.Equal(new GoalMaterialProgress("摩拉", "100", "待核算", "待核算", false), pending);
         }
         finally { board.OnNavigatedFrom(); }
     }

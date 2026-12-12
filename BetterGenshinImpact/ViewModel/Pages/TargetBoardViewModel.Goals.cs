@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -13,15 +14,16 @@ namespace BetterGenshinImpact.ViewModel.Pages;
 public partial class TargetBoardViewModel
 {
     private const string AllGoalAccounts = "all";
-    private static readonly (string Name, string Use)[] CommonReserves =
+    private const string CrownOfInsight = "智识之冕";
+    private static readonly (string Name, (string Item, string? Label)[] Items)[] CommonReserveCards =
     [
-        ("摩拉", "通用花费"),
-        ("大英雄的经验", "角色经验"),
-        ("精锻用魔矿", "武器经验"),
-        ("祝圣精华", "圣遗物经验 · 大瓶"),
-        ("祝圣油膏", "圣遗物经验 · 小瓶"),
-        ("智识之冕", "天赋升级")
+        ("摩拉", [("摩拉", null)]),
+        ("大英雄的经验", [("大英雄的经验", null)]),
+        ("精锻用魔矿", [("精锻用魔矿", null)]),
+        ("圣遗物经验", [("祝圣精华", "大瓶 · 祝圣精华"), ("祝圣油膏", "小瓶 · 祝圣油膏")])
     ];
+    private static readonly HashSet<string> EditableReserveNames =
+        CommonReserveCards.SelectMany(card => card.Items.Select(item => item.Item)).ToHashSet(StringComparer.Ordinal);
     private readonly GoalService _goals;
     private AccountGoals? _draftBase;
     private string? _editingCardId;
@@ -35,7 +37,7 @@ public partial class TargetBoardViewModel
     [ObservableProperty] private string _inventorySummary = "";
     [ObservableProperty] private GoalAccountSection[] _goalAccounts = [];
     [ObservableProperty] private GoalWeekAccount[] _weekAccounts = [];
-    [ObservableProperty] private GoalReserveDraft[] _reserveDraft = [];
+    [ObservableProperty] private GoalReserveDraftCard[] _reserveDraft = [];
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSelectGoalAccount))]
     private bool _editingGoals;
@@ -82,6 +84,7 @@ public partial class TargetBoardViewModel
             try
             {
                 var view = _goals.Get(row.Uid, includePendingInventory: true);
+                UpdateReserveDraftHoldings(row.Uid, view.Inventory);
                 if (previous.TryGetValue(row.Uid, out var old) && old.Revision == view.Goals.GoalRevision &&
                     old.ScannedAt == view.ScannedAt && old.SourceHash == view.SourceHash && old.Label == row.AccountLabel)
                     return old;
@@ -89,6 +92,7 @@ public partial class TargetBoardViewModel
             }
             catch (Exception ex) when (ex is PlanException or IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException)
             {
+                UpdateReserveDraftHoldings(row.Uid, null);
                 if (previous.TryGetValue(row.Uid, out var old) && old.Revision == -1 && old.Label == row.AccountLabel)
                     return old;
                 return new GoalAccountSection(row.Uid, row.AccountLabel, "无法读取目标或库存", [], [], [], -1, null, null);
@@ -121,18 +125,16 @@ public partial class TargetBoardViewModel
 
     private static GoalAccountSection ToGoalSection(PlanOverviewRow row, GoalView view)
     {
-        var reserves = view.ReserveBalances.OrderBy(balance =>
-        {
-            var index = Array.FindIndex(CommonReserves, resource => resource.Name == balance.Name);
-            return index < 0 ? CommonReserves.Length : index;
-        }).Select(balance =>
-        {
-            var count = balance.Count?.ToString("N0", CultureInfo.CurrentCulture) ?? "?";
-            var state = balance.Missing switch { null => "待核验", 0 => "已备齐", var missing => $"缺 {missing:N0}" };
-            var percent = balance.Count is int value ? (balance.Target == 0 ? 100 :
-                Math.Min(100, 100.0 * value / balance.Target)) : 0;
-            return new GoalReserveCard(balance.Name, count, $"目标 {balance.Target:N0} · {state}", percent);
-        }).ToArray();
+        var reserveBalances = view.ReserveBalances.ToDictionary(balance => balance.Name, StringComparer.Ordinal);
+        var reserves = CommonReserveCards.Where(card => card.Items.Any(item => reserveBalances.ContainsKey(item.Item)))
+            .Select(card => new GoalReserveCard(card.Name, card.Items.Select(item =>
+                reserveBalances.TryGetValue(item.Item, out var balance)
+                    ? ToReserveStock(item.Label, balance)
+                    : new GoalReserveStock(item.Label, FormatHeld(HeldCount(view.Inventory, item.Item)), "—", "—", null))
+                .ToArray()))
+            .Concat(view.ReserveBalances.Where(balance => !EditableReserveNames.Contains(balance.Name) && balance.Name != CrownOfInsight)
+                .Select(balance => new GoalReserveCard(balance.Name, [ToReserveStock(null, balance)])))
+            .ToArray();
         var cards = view.Goals.Characters.Select((card, index) =>
         {
             var matches = view.CharacterBalances[index].Materials;
@@ -147,7 +149,7 @@ public partial class TargetBoardViewModel
             var byName = matches.ToDictionary(balance => balance.Name, StringComparer.Ordinal);
             var materialGroups = card.Groups.Where(group => group.Materials.Length > 0).Select(group =>
                 new GoalMaterialGroup(group.Name, group.Materials.Select(item => ToGoalMaterial(byName[item.Name],
-                    card.NeedsMaterialReview == true)).ToArray())).ToArray();
+                    card.NeedsMaterialReview == true, item.Name == CrownOfInsight || item.ActionKind == "manual")).ToArray())).ToArray();
             var emptyMessage = card.NeedsMaterialReview == true ? "AI 更新材料后显示持有量与缺口。" : "暂无材料需求。";
             return new GoalCardRow(row.Uid, card.Id, card.Name, levels, card.Archived, summary, materialGroups, emptyMessage);
         }).ToArray();
@@ -159,23 +161,23 @@ public partial class TargetBoardViewModel
         static string? Format(string name, int? level) => level is int value ? $"{name} {value}" : null;
     }
 
-    private static GoalMaterialProgress ToGoalMaterial(MaterialBalance balance, bool pending)
-    {
-        var owned = balance.Count?.ToString("N0", CultureInfo.CurrentCulture);
-        if (pending)
-            return new(balance.Name, balance.Count switch { null => "持有量待核验", 0 => "未持有", _ => $"持有 {owned}" }, 0, false);
+    private static int? HeldCount(InventorySnapshot? snapshot, string name) =>
+        snapshot?.Find(name) is { State: InventoryItemState.Confirmed or InventoryItemState.ConfirmedAbsent } item ? item.Count : null;
 
-        var status = balance.Missing switch
-        {
-            null => "待核验",
-            0 => "已备齐",
-            _ when balance.Count == 0 => $"未持有 · 缺 {balance.Missing:N0}",
-            var missing => $"缺 {missing:N0}"
-        };
-        var percent = balance.Count is int count ? (balance.Target == 0 ? 100 :
-            Math.Min(100, 100.0 * count / balance.Target)) : 0;
-        return new(balance.Name, $"{owned ?? "?"} / {balance.Target:N0} · {status}", percent, true);
+    internal static string FormatHeld(int? count) => count?.ToString("N0", CultureInfo.CurrentCulture) ?? "待核验";
+
+    private static GoalReserveStock ToReserveStock(string? label, MaterialBalance balance)
+    {
+        double? percent = balance.Count is int count
+            ? balance.Target == 0 ? 100 : Math.Min(100, 100.0 * count / balance.Target)
+            : null;
+        return new(label, FormatHeld(balance.Count), $"{balance.Target:N0}",
+            balance.Missing is long missing ? $"{missing:N0}" : "待核验", percent);
     }
+
+    private static GoalMaterialProgress ToGoalMaterial(MaterialBalance balance, bool pending, bool manual) =>
+        new(balance.Name, FormatHeld(balance.Count), pending ? "待核算" : $"{balance.Target:N0}",
+            pending ? "待核算" : balance.Missing is long missing ? $"{missing:N0}" : "待核验", manual);
 
     [RelayCommand]
     private void OpenWeekDay(GoalWeekDay? row)
@@ -225,10 +227,26 @@ public partial class TargetBoardViewModel
         TargetElementalBurst = FormatInput(target?.ElementalBurst);
         var title = character ? (id is null ? "新建角色目标" : "编辑角色目标") : "编辑长期储备";
         GoalEditorTitle = $"{title} · {uid}";
-        ReserveDraft = character ? [] : CommonReserves.Select(resource =>
-            new GoalReserveDraft(resource.Name, resource.Use,
-                Array.Find(_draftBase.Reserves, reserve => reserve.Name == resource.Name)?.Target)).ToArray();
+        ReserveDraft = character ? [] : CommonReserveCards.Select(card =>
+            new GoalReserveDraftCard(card.Name, card.Items.Select(item =>
+                new GoalReserveDraft(item.Item, item.Label,
+                    Array.Find(_draftBase.Reserves, reserve => reserve.Name == item.Item)?.Target)).ToArray())).ToArray();
+        if (!character)
+        {
+            try { UpdateReserveDraftHoldings(_draftBase.Uid, _goals.LoadInventory(_draftBase.Uid)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException)
+            {
+                // 编辑仍可继续，库存和缺口保持待核验。
+            }
+        }
         EditingGoals = true;
+    }
+
+    private void UpdateReserveDraftHoldings(string uid, InventorySnapshot? inventory)
+    {
+        if (_draftBase?.Uid != uid) return;
+        foreach (var item in ReserveDraft.SelectMany(card => card.Items))
+            item.HeldCount = HeldCount(inventory, item.Name);
     }
 
     private static string FormatInput(int? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";
@@ -265,9 +283,9 @@ public partial class TargetBoardViewModel
                 : characters.Select(c => c.Id == card.Id ? card : c).ToArray();
         }
         else
-            reserves = ReserveDraft.Where(row => !string.IsNullOrWhiteSpace(row.Amount))
+            reserves = ReserveDraft.SelectMany(card => card.Items).Where(row => !string.IsNullOrWhiteSpace(row.Amount))
                 .Select(row => new ReserveGoal(row.Name, row.ParseAmount()))
-                .Concat(existing.Reserves.Where(reserve => !CommonReserves.Any(resource => resource.Name == reserve.Name)))
+                .Concat(existing.Reserves.Where(reserve => !EditableReserveNames.Contains(reserve.Name)))
                 .ToArray();
 
         _goals.Save(existing.Uid, existing.GoalRevision, reserves, characters);
@@ -317,8 +335,13 @@ public partial class TargetBoardViewModel
 public sealed record GoalAccountFilter(string Uid, string Label);
 public sealed record GoalWeekDay(string Uid, string Day, string Label, string Summary);
 public sealed record GoalWeekAccount(string Label, GoalWeekDay[] Days);
-public sealed record GoalReserveCard(string Name, string Count, string Summary, double Percent);
-public sealed record GoalMaterialProgress(string Name, string Summary, double Percent, bool ShowProgress);
+public sealed record GoalReserveCard(string Name, GoalReserveStock[] Items);
+public sealed record GoalReserveStock(string? Label, string Held, string Target, string Gap, double? Percent)
+{
+    public bool HasLabel => Label is not null;
+    public bool ShowProgress => Percent.HasValue;
+}
+public sealed record GoalMaterialProgress(string Name, string Held, string Required, string Gap, bool Manual);
 public sealed record GoalMaterialGroup(string Name, GoalMaterialProgress[] Materials);
 public sealed record GoalAccountSection(string Uid, string Label, string InventorySummary, GoalReserveCard[] Reserves,
     GoalCardRow[] Active, GoalCardRow[] Archived, long Revision, string? ScannedAt, string? SourceHash)
@@ -336,12 +359,29 @@ public sealed record GoalCardRow(string Uid, string Id, string Name, string? Pro
     public bool HasNoMaterials => MaterialGroups.Length == 0;
 }
 
-public sealed class GoalReserveDraft(string name, string use, long? amount = null)
+public sealed record GoalReserveDraftCard(string Name, GoalReserveDraft[] Items);
+
+public sealed partial class GoalReserveDraft(string name, string? label, long? amount) : ObservableObject
 {
     public string Name { get; } = name;
-    public string Use { get; } = use;
-    public string Amount { get; set; } = amount?.ToString(CultureInfo.InvariantCulture) ?? "";
+    public string? Label { get; } = label;
+    public bool HasLabel => Label is not null;
 
-    internal long ParseAmount() => long.TryParse(Amount.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var amount)
-        ? amount : throw new PlanException("invalid_goals", $"请输入「{Name}」的非负整数目标数量。");
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Gap))]
+    private string _amount = amount?.ToString(CultureInfo.InvariantCulture) ?? "";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Held), nameof(Gap))]
+    private int? _heldCount;
+
+    public string Held => TargetBoardViewModel.FormatHeld(HeldCount);
+    public string Gap => ReadAmount() is not long target ? "—"
+        : HeldCount is not int count ? "待核验" : $"{Math.Max(0, target - count):N0}";
+
+    private long? ReadAmount() => long.TryParse(Amount.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var target)
+        ? target : null;
+
+    internal long ParseAmount() => ReadAmount()
+        ?? throw new PlanException("invalid_goals", $"请输入「{Name}」的非负整数目标数量。");
 }

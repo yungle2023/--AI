@@ -41,6 +41,8 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 
 养成目标先使用 `get_goals(uid)` 读取 `goalRevision` 与各角色卡的 `trainingTarget`（角色、普攻、战技、爆发的目标等级）。`needsMaterialReview=true` 表示材料需重新核算。确认当前练度，再按目标和可信资料展开配方，`required` 传还需消耗的总量，长期储备的 `target` 传期望的保有量。按 UID 统筹共享用量。用 `save_goals` 带 `expectedGoalRevision` 保存完整目标，保留 `trainingTarget`，在更新 `groups` 后将 `needsMaterialReview` 设为 `false`。版本冲突后重新读取再合并。可把合成估算写进 `note`，并将所用库存扫描时间写入 `noteScannedAt`。
 
+角色确实需要智识之冕时，可在养成明细设为 `actionKind: "manual"`，在缺少时提示玩家自行获取。新增长期储备或编排自动获取任务时略过智识之冕。祝圣精华和祝圣油膏仍分别提交各自的储备目标。
+
 今日与本周计划由玩家或 AI 结合可核实的开放日、预算和本机任务入口安排。经玩家确认后按日期通过 `save_plan` 保存，使用 `preflight_plan` 校验。轮次、开放日或可用库存存疑时说明待确认。验号和切号可恢复已识别的普通菜单，使用 `get_run` 核对终态与 `observedUid`，使用 `stop_run` 精确停止。
 
 按玩家要求在执行单账号计划前切号时，给 `preflight_plan` 和 `submit_plan` 传入 `switchAccount=true`。运行多号时，先读取各计划版本，再调用 `submit_plan_batch`，为每个账号提供 `uid`、`expectedPlanRevision` 和所选 `day`。通过 `get_run` 核对批次及 `accounts` 中每个账号的结果。
