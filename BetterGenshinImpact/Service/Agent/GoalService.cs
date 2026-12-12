@@ -11,7 +11,12 @@ internal sealed record ReserveGoal(string Name, long Target);
 internal sealed record MaterialGoal(string Name, long Required, string? Note = null, string? NoteScannedAt = null,
     string? ActionKind = null, string? LinkedEntryRef = null, string? LinkedStepId = null);
 internal sealed record MaterialGoalGroup(string Name, MaterialGoal[] Materials);
-internal sealed record CharacterGoal(string Id, string Name, string? Progress, bool Archived, MaterialGoalGroup[] Groups);
+internal sealed record CharacterTrainingTarget(int? Level, int? NormalAttack, int? ElementalSkill, int? ElementalBurst)
+{
+    internal bool HasTarget => Level.HasValue || NormalAttack.HasValue || ElementalSkill.HasValue || ElementalBurst.HasValue;
+}
+internal sealed record CharacterGoal(string Id, string Name, string? Progress, bool Archived, MaterialGoalGroup[] Groups,
+    CharacterTrainingTarget? TrainingTarget = null, bool? NeedsMaterialReview = null);
 internal sealed record AccountGoals(string Uid, long GoalRevision, ReserveGoal[] Reserves, CharacterGoal[] Characters);
 internal sealed record MaterialBalance(string Name, long Target, string State, int? Count, long? Missing);
 internal sealed record CharacterGoalBalance(string Id, MaterialBalance[] Materials);
@@ -53,7 +58,8 @@ internal sealed class GoalService
 
         return new(goals, snapshot?.ScannedAt, snapshot?.SourceHash, goals.Reserves.Select(r => Balance(r.Name, r.Target)).ToArray(),
             goals.Characters.Select(c => new CharacterGoalBalance(c.Id,
-                c.Groups.SelectMany(g => g.Materials).Select(m => Balance(m.Name, m.Required)).ToArray())).ToArray());
+                c.NeedsMaterialReview == true ? [] :
+                    c.Groups.SelectMany(g => g.Materials).Select(m => Balance(m.Name, m.Required)).ToArray())).ToArray());
     }
 
     internal AccountGoals Save(string? uid, long expectedGoalRevision, ReserveGoal[] reserves, CharacterGoal[] characters)
@@ -72,7 +78,20 @@ internal sealed class GoalService
             if (current.GoalRevision != expectedGoalRevision)
                 throw new PlanException("goal_revision_conflict", "目标已更新，请重新读取后再保存。",
                     new { currentGoalRevision = current.GoalRevision });
-            var updated = new AccountGoals(normalized, checked(current.GoalRevision + 1), normalizedReserves, normalizedCharacters);
+            var previous = current.Characters.ToDictionary(card => card.Id, StringComparer.Ordinal);
+            var merged = normalizedCharacters.Select(card =>
+            {
+                previous.TryGetValue(card.Id, out var old);
+                var target = card.TrainingTarget ?? old?.TrainingTarget;
+                var hasMaterials = card.Groups.Any(group => group.Materials.Length > 0);
+                if (!hasMaterials && target is null)
+                    throw Invalid("角色目标至少需要一个等级或天赋目标，或一项材料。");
+                var targetChanged = old is not null && (old.TrainingTarget != target || old.Name != card.Name);
+                var review = card.NeedsMaterialReview ?? (targetChanged ? true : old?.NeedsMaterialReview) ??
+                    (hasMaterials ? null : true);
+                return card with { TrainingTarget = target, NeedsMaterialReview = review };
+            }).ToArray();
+            var updated = new AccountGoals(normalized, checked(current.GoalRevision + 1), normalizedReserves, merged);
             AgentRunService.WriteJsonAtomically(PathFor(normalized), updated);
             return updated;
         }
@@ -99,8 +118,10 @@ internal sealed class GoalService
             if (g?.Materials is null) throw Invalid("材料分组必须包含材料数组。");
             return g with { Name = Label(g.Name), Materials = g.Materials.Select(NormalizeMaterial).ToArray() };
         }).ToArray();
-        if (groups.All(group => group.Materials.Length == 0))
-            throw Invalid("角色目标至少需要一项材料。");
+        if (character.TrainingTarget is { } target &&
+            (!target.HasTarget || target.Level is <= 0 || target.NormalAttack is <= 0 ||
+             target.ElementalSkill is <= 0 || target.ElementalBurst is <= 0))
+            throw Invalid("请填写至少一个目标等级，等级与天赋须为正整数。");
         CheckUnique(groups.Select(g => g.Name).ToArray(), "分组名称");
         CheckUnique(groups.SelectMany(g => g.Materials).Select(m => m.Name).ToArray(), "卡内材料名称");
         return character with { Id = Label(character.Id), Name = Label(character.Name), Groups = groups };

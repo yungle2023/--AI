@@ -330,7 +330,11 @@ internal sealed partial class AgentRequestHandler
         foreach (var character in characters)
         {
             var goal = ReadObject(character, ("id", JTokenType.String, true), ("name", JTokenType.String, true),
-                ("progress", JTokenType.String, false), ("archived", JTokenType.Boolean, false), ("groups", JTokenType.Array, true));
+                ("progress", JTokenType.String, false), ("archived", JTokenType.Boolean, false), ("groups", JTokenType.Array, true),
+                ("trainingTarget", JTokenType.Object, false), ("needsMaterialReview", JTokenType.Boolean, false));
+            if (goal["trainingTarget"] is JObject target)
+                ReadObject(target, ("level", JTokenType.Integer, false), ("normalAttack", JTokenType.Integer, false),
+                    ("elementalSkill", JTokenType.Integer, false), ("elementalBurst", JTokenType.Integer, false));
             foreach (var group in (JArray)goal["groups"]!)
             {
                 var materials = ReadObject(group, ("name", JTokenType.String, true), ("materials", JTokenType.Array, true));

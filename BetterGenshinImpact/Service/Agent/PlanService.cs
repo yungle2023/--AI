@@ -42,6 +42,7 @@ public sealed partial class PlanService
     private readonly string _user;
     private readonly IServerTimeProvider _clock;
     private string AccountsPath => Path.Combine(_user, "Plans", "accounts.json");
+    private string AccountOrderPath => Path.Combine(_user, "Plans", "accountOrder.json");
     public event Action<AgentAccountPlan>? Saved;
     internal event Action? AccountRegistered;
 
@@ -204,7 +205,31 @@ public sealed partial class PlanService
 
     internal (string Uid, string? Note)[] AccountRoster()
     {
-        lock (_sync) return Accounts().Select(entry => (entry.Key, entry.Value.Note)).ToArray();
+        lock (_sync)
+        {
+            var accounts = Accounts();
+            return OrderedAccountUids(accounts).Select(uid => (uid, accounts[uid].Note)).ToArray();
+        }
+    }
+
+    private string[] OrderedAccountUids(SortedDictionary<string, PlanAccountRecord> accounts) =>
+        (ReadOptional<string[]>(AccountOrderPath) ?? []).Where(uid => uid is not null && accounts.ContainsKey(uid))
+            .Concat(accounts.Keys).Distinct(StringComparer.Ordinal).ToArray();
+
+    internal bool MoveBoardAccount(string uid, string targetUid)
+    {
+        lock (_sync)
+        {
+            var order = OrderedAccountUids(Accounts()).ToList();
+            var from = order.IndexOf(Uid(uid));
+            var to = order.IndexOf(Uid(targetUid));
+            if (from < 0 || to < 0 || from == to) return false;
+            order.RemoveAt(from);
+            order.Insert(to, uid);
+            AgentRunService.WriteJsonAtomically(AccountOrderPath, order);
+        }
+        AccountRegistered?.Invoke();
+        return true;
     }
 
     internal PlanAccountRecord? GetAccount(string uid)

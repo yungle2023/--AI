@@ -23,6 +23,32 @@ public sealed class GoalServiceTests : IDisposable
     }
 
     [Fact]
+    public void Goals_HoldOldBalancesWhenThePlayerChangesTheTarget()
+    {
+        var service = new GoalService(_root);
+        var materials = new MaterialGoalGroup("角色等级", [new("摩拉", 100)]);
+        var card = new CharacterGoal("role", "角色", null, false, [materials],
+            new CharacterTrainingTarget(80, null, null, 8), false);
+        service.Save(Uid, 0, [], [card]);
+        Assert.Single(service.Get(Uid).CharacterBalances[0].Materials);
+
+        var changed = service.Save(Uid, 1, [], [card with
+        {
+            TrainingTarget = card.TrainingTarget! with { Level = 90 }, NeedsMaterialReview = true
+        }]);
+        Assert.Equal(100, changed.Characters[0].Groups[0].Materials[0].Required);
+        Assert.Empty(service.Get(Uid).CharacterBalances[0].Materials);
+
+        var legacyPayload = card with { TrainingTarget = null, NeedsMaterialReview = null };
+        var legacySaved = service.Save(Uid, 2, [], [legacyPayload]);
+        Assert.Equal(90, legacySaved.Characters[0].TrainingTarget?.Level);
+        Assert.True(legacySaved.Characters[0].NeedsMaterialReview);
+
+        service.Save(Uid, 3, [], [legacySaved.Characters[0] with { NeedsMaterialReview = false }]);
+        Assert.Single(new GoalService(_root).Get(Uid).CharacterBalances[0].Materials);
+    }
+
+    [Fact]
     public void Goals_ReopenByUid_RejectStaleRevision_AndReconcileAgainstTheCurrentInventory()
     {
         var goals = new GoalService(_root);

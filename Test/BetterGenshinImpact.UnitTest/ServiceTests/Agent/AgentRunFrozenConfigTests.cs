@@ -207,6 +207,13 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             Assert.Equal("invalid_goals", (string?)(await Call("save_goals",
                 new { uid, expectedGoalRevision = 1, reserves = Array.Empty<object>(), characters = badCharacters }))["errorCode"]);
             Assert.Equal(1L, (long?)(await Call("get_goals", new { uid }))["goals"]!["goalRevision"]);
+            var intent = new[] { new { id = "training-card", name = "角色", trainingTarget = new { level = 90, elementalBurst = 8 },
+                groups = Array.Empty<object>() } };
+            Assert.True((bool)(await Call("save_goals", new
+                { uid, expectedGoalRevision = 1, reserves = goals.reserves, characters = intent }))["success"]!);
+            var pending = (await Call("get_goals", new { uid }))["goals"]!["characters"]![0]!;
+            Assert.Equal(90, (int?)pending["trainingTarget"]!["level"]);
+            Assert.True((bool?)pending["needsMaterialReview"]);
             var inventory = await Call("get_inventory_snapshot", new { uid, names = new[] { "摩拉" } });
             Assert.False((bool)inventory["found"]!);
             Assert.Equal("unknown", (string?)inventory["items"]![0]!["state"]);

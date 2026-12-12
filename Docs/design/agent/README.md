@@ -149,7 +149,8 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - 独立扫描、账号计划及批次中的 BackpackScanner 使用受管归档。每次扫描前后均恢复主界面并复核 UID，按本次脚本项目的实际账户设置定位报告。报告在本轮刷新且时间吻合后才归档。内容哈希变化时仅对文件写入时间允许 100 毫秒偏差，报告内的扫描开始时间仍须与验号吻合。取消或没有新报告时，当前快照和最近一次尝试均保留。新报告残缺时只写入最近一次尝试。需在本机安装 BackpackScanner，安装包由玩家通过脚本仓库获取。
 - `ingest_inventory_snapshot(runId, accountName?, reportPath?)` 允许手动导入本机报告。先运行 `verify_account` 或 `switch_account`，再扫描。接口仅接受最近一次成功的身份核验，检查报告时间和文件写入时间。导入报告的账号归属依赖这次核验与实际手动操作，受管扫描提供扫描前后核验。
 - `get_goals(uid)` 返回 `goals`（含 `goalRevision`、`reserves` 和 `characters`）、库存扫描时间及逐项三态对账。`save_goals(uid, expectedGoalRevision, reserves, characters)` 提交完整目标版本，冲突返回 `goal_revision_conflict`。
-- 储备用 `{name,target}` 表示至少持有量。角色卡用 `{id,name,progress,archived,groups}`，每组为 `{name,materials}`，每张角色卡至少含一项材料。材料项的 `required` 是从当前练度到目标还需消耗的总量，库存只在看板对账时扣一次。`target` 和 `required` 均须显式传非负 JSON 整数，输入错误返回 `invalid_goals`。材料项可附 `note`、`noteScannedAt`、`actionKind`（`plan` 或 `manual`）、`linkedEntryRef` 及 `linkedStepId`。
+- 储备用 `{name,target}` 表示至少持有量。角色卡包含 `id`、`name`、`progress`、`archived`、`groups`，并可附 `trainingTarget` 和 `needsMaterialReview`。玩家用 `trainingTarget` 保存想达到的等级，字段为 `level`、`normalAttack`、`elementalSkill`、`elementalBurst`，已填写的字段为正整数。含养成目标的卡片可先保存空 `groups`，旧版材料卡兼容读取。
+- 玩家变更目标后，`needsMaterialReview=true` 表示现有材料需重新核算，读取时该卡的 `characterBalances.materials` 为空。AI 应保留卡片的 `trainingTarget`，核算后保存新的 `groups` 与 `needsMaterialReview=false`。每组为 `{name,materials}`，`required` 表示从当前练度到目标还需消耗的总量，未扣库存。`target` 和 `required` 均须显式传非负 JSON 整数。材料项可附 `note`、`noteScannedAt`、`actionKind`、`linkedEntryRef` 及 `linkedStepId`。
 - 外部 AI 或玩家负责展开配方、统筹共享材料和安排日期。看板从现有日计划汇总按服务器游戏日计算的本周剩余安排。
 
 ## Windows 启动授权

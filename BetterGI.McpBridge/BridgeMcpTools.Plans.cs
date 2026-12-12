@@ -139,7 +139,7 @@ public sealed partial class BridgeMcpTools
     [Description("按 goalRevision 保存账号的完整储备和角色目标清单。required 是当前练度到目标还需消耗的总量，未扣库存。target 是长期储备水位。")]
     public Task<string> SaveGoalsAsync(string uid, long expectedGoalRevision,
         [Description("储备项数组，每项为 {name,target}。")] JsonElement reserves,
-        [Description("角色卡数组，每项为 {id,name,progress,archived,groups:[{name,materials:[{name,required,note?,noteScannedAt?,actionKind?,linkedEntryRef?,linkedStepId?}]}]}。")] JsonElement characters,
+        [Description("角色卡数组。保留 trainingTarget（level、normalAttack、elementalSkill、elementalBurst）中的玩家目标。材料分组 groups 为 [{name,materials:[{name,required,note?,noteScannedAt?,actionKind?,linkedEntryRef?,linkedStepId?}]}]。核算并更新 groups 后将 needsMaterialReview 设为 false。")] JsonElement characters,
         CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.SaveGoals, new JObject
         {

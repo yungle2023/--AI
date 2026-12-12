@@ -83,7 +83,9 @@
                         <ui:TextBlock FontTypography="Subtitle" Text="{i18n:T 今日安排}"
                                       VerticalAlignment="Center" />
                     </DockPanel>
-                    <ItemsControl ItemsSource="{Binding Overview}" Margin="-5,0,-5,0">
+                    <ItemsControl ItemsSource="{Binding Overview}" Margin="-5,0,-5,0"
+                                  dd:DragDrop.IsDragSource="True" dd:DragDrop.IsDropTarget="True"
+                                  dd:DragDrop.UseDefaultDragAdorner="True" dd:DragDrop.DropHandler="{Binding}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <pages:BoardCardGrid PreferredCellWidth="298" BalanceRows="True" />
@@ -130,7 +132,8 @@
                                             </Button.Style>
                                         </Button>
                                         <StackPanel Margin="0,0,22,0">
-                                            <ui:TextBlock FontTypography="BodyStrong" Text="{Binding AccountLabel}" />
+                                            <ui:TextBlock FontTypography="BodyStrong" Text="{Binding AccountLabel}"
+                                                          ToolTip="拖动账号卡片可以调整顺序" />
                                             <TextBlock Text="{Binding ConfigName}" Margin="0,6,0,0" TextWrapping="Wrap"
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                             <TextBlock Text="{Binding RunState}" Margin="0,4,0,0"
@@ -139,8 +142,16 @@
                                                 <ui:Button Content="{i18n:T 查看计划}" Margin="0,0,6,0"
                                                            Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=Page}}"
                                                            CommandParameter="{Binding}" />
-                                                <ui:Button Content="{i18n:T 账号设置}"
+                                                <ui:Button Content="{i18n:T 账号设置}" Margin="0,0,6,0"
                                                            Command="{Binding DataContext.EditAccountCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                           CommandParameter="{Binding}" />
+                                                <ui:Button Content="←" ToolTip="将账号前移" Margin="0,0,4,0"
+                                                           AutomationProperties.Name="将账号前移" IsEnabled="{Binding CanMoveEarlier}"
+                                                           Command="{Binding DataContext.MoveAccountEarlierCommand, RelativeSource={RelativeSource AncestorType=Page}}"
+                                                           CommandParameter="{Binding}" />
+                                                <ui:Button Content="→" ToolTip="将账号后移"
+                                                           AutomationProperties.Name="将账号后移" IsEnabled="{Binding CanMoveLater}"
+                                                           Command="{Binding DataContext.MoveAccountLaterCommand, RelativeSource={RelativeSource AncestorType=Page}}"
                                                            CommandParameter="{Binding}" />
                                             </WrapPanel>
                                         </StackPanel>

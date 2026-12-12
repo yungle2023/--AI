@@ -14,11 +14,12 @@ using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.View.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using GongSolutions.Wpf.DragDrop;
 using Newtonsoft.Json;
 
 namespace BetterGenshinImpact.ViewModel.Pages;
 
-public partial class TargetBoardViewModel : ViewModel
+public partial class TargetBoardViewModel : ViewModel, IDropTarget
 {
     private readonly PlanService _plans;
     private readonly AgentRunService? _runs;
@@ -137,7 +138,8 @@ public partial class TargetBoardViewModel : ViewModel
     {
         var day = _plans.Day(null);
         _overviewDay = day;
-        Overview = _plans.AccountRoster().Select(account =>
+        var accounts = _plans.AccountRoster();
+        Overview = accounts.Select(account =>
         {
             var uid = account.Uid;
             try
@@ -154,9 +156,43 @@ public partial class TargetBoardViewModel : ViewModel
                     $"计划文件损坏（{ex.Code}）",
                     OfflinePreview ? "" : "无法读取运行记录");
             }
-        }).ToArray();
+        }).Select((row, index) => row with { CanMoveEarlier = index > 0, CanMoveLater = index < accounts.Length - 1 }).ToArray();
         _overviewStale = false;
+        RefreshWeekAccounts();
         RefreshGoalBoard();
+    }
+
+    [RelayCommand]
+    private void MoveAccountEarlier(PlanOverviewRow? row) => MoveAccountBy(row, -1);
+
+    [RelayCommand]
+    private void MoveAccountLater(PlanOverviewRow? row) => MoveAccountBy(row, 1);
+
+    private void MoveAccountBy(PlanOverviewRow? row, int offset)
+    {
+        if (row is null) return;
+        var index = Array.FindIndex(Overview, item => item.Uid == row.Uid);
+        var target = index + offset;
+        if (index >= 0 && target >= 0 && target < Overview.Length) MoveAccount(row, Overview[target]);
+    }
+
+    private void MoveAccount(PlanOverviewRow from, PlanOverviewRow to) => Guard(() =>
+    {
+        if (_plans.MoveBoardAccount(from.Uid, to.Uid)) RefreshOverview();
+    });
+
+    void IDropTarget.DragOver(IDropInfo dropInfo)
+    {
+        if (dropInfo.Data is not PlanOverviewRow from || dropInfo.TargetItem is not PlanOverviewRow to || from.Uid == to.Uid)
+            return;
+        dropInfo.Effects = DragDropEffects.Move;
+        dropInfo.DropTargetAdorner = DropTargetAdorners.Highlight;
+    }
+
+    void IDropTarget.Drop(IDropInfo dropInfo)
+    {
+        if (dropInfo.Data is PlanOverviewRow from && dropInfo.TargetItem is PlanOverviewRow to)
+            MoveAccount(from, to);
     }
 
     [RelayCommand]
@@ -611,7 +647,11 @@ public partial class TargetBoardViewModel : ViewModel
     }
 }
 
-public sealed record PlanOverviewRow(string Uid, string Day, string AccountLabel, string ConfigName, string RunState);
+public sealed record PlanOverviewRow(string Uid, string Day, string AccountLabel, string ConfigName, string RunState)
+{
+    public bool CanMoveEarlier { get; init; }
+    public bool CanMoveLater { get; init; }
+}
 public sealed record PlanRunStepRow(string DisplayName, string State, string? Detail, string Duration);
 
 public sealed partial class PlanStepRow : ObservableObject

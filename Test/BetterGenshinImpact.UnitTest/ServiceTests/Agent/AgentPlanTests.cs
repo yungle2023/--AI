@@ -34,6 +34,45 @@ public sealed class AgentPlanTests : IDisposable
     }
 
     [Fact]
+    public void BoardAccountOrderPersistsAndGoalFilterKeepsEditsWithTheSelectedUid()
+    {
+        const string first = "188806053";
+        const string second = "206677049";
+        _plans.Register(first, "主号");
+        _plans.Register(second, "小号");
+        using var slot = new SemaphoreSlim(1);
+        var runs = new AgentRunService(() => _root, taskSemaphore: slot, executor: (_, _) => Task.CompletedTask);
+        var board = new TargetBoardViewModel(_plans, runs, config: null);
+        board.OnNavigatedTo();
+        try
+        {
+            Assert.Equal([first, second], board.GoalAccounts.Select(account => account.Uid));
+            board.MoveAccountEarlierCommand.Execute(board.Overview[1]);
+            Assert.Equal([second, first], board.Overview.Select(account => account.Uid));
+            Assert.Equal([second, first], board.GoalAccounts.Select(account => account.Uid));
+            var reopened = new PlanService(_clock, _plans.UserRoot);
+            Assert.Equal([second, first], reopened.AccountRoster().Select(account => account.Uid));
+
+            board.GoalFilter = second;
+            Assert.Equal(second, Assert.Single(board.GoalAccounts).Uid);
+            Assert.Equal(2, board.WeekAccounts.Length);
+            board.NewGoalCommand.Execute(second);
+            board.CharacterName = "角色";
+            board.TargetLevel = "90";
+            board.TargetElementalSkill = "8";
+            board.SaveGoalEditCommand.Execute(null);
+
+            var goals = new GoalService(reopened.UserRoot);
+            Assert.Empty(goals.Get(first).Goals.Characters);
+            var saved = Assert.Single(goals.Get(second).Goals.Characters);
+            Assert.Equal(new CharacterTrainingTarget(90, null, 8, null), saved.TrainingTarget);
+            Assert.True(saved.NeedsMaterialReview);
+            Assert.Empty(saved.Groups);
+        }
+        finally { board.OnNavigatedFrom(); }
+    }
+
+    [Fact]
     public void OfflinePreviewStoresImportedNativeSettingsForEachStepAndKeepsLivePlansSeparate()
     {
         var previewUser = Path.Combine(_root, "Offline");

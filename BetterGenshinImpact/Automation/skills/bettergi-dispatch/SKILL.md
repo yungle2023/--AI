@@ -39,7 +39,7 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 
 库存优先读取 `get_inventory_snapshot(uid, names?, tabs?)`，只查询本轮所需材料。库存待核验且玩家要求刷新时，可用 `scan_inventory(uid, clientRequestId?)` 扫描已登录的指定账号，经前后验号自动归档。用 `get_run` 核对完成后再读库存，用 `stop_run` 按运行号取消。看板扫描和含 BackpackScanner 的计划也可自动归档。手动导入时，先完成成功的 `verify_account` 或 `switch_account`，随后扫描，再使用该 runId 调 `ingest_inventory_snapshot`。`accountName` 只定位脚本报告目录。手动导入依赖玩家保持当前账号，旧报告会被拒绝。没有有效快照时，使用 `attempt` 与 `previous` 仅供说明。
 
-养成目标先使用 `get_goals(uid)` 读取 `goalRevision` 及已有目标。根据玩家意图和可信资料自行展开需求，角色材料的 `required` 传当前练度到目标还需消耗的总量，长期储备的 `target` 传期望的保有量。按 UID 统筹摩拉、经验书和跨角色用量，外部计算合成量。用 `save_goals` 带 `expectedGoalRevision` 保存完整目标，旧版本发生冲突后需重新读取再合并。可把合成估算写进 `note`，并将使用的库存扫描时间写入 `noteScannedAt`。
+养成目标先使用 `get_goals(uid)` 读取 `goalRevision` 与各角色卡的 `trainingTarget`（角色、普攻、战技、爆发的目标等级）。`needsMaterialReview=true` 表示材料需重新核算。确认当前练度，再按目标和可信资料展开配方，`required` 传还需消耗的总量，长期储备的 `target` 传期望的保有量。按 UID 统筹共享用量。用 `save_goals` 带 `expectedGoalRevision` 保存完整目标，保留 `trainingTarget`，在更新 `groups` 后将 `needsMaterialReview` 设为 `false`。版本冲突后重新读取再合并。可把合成估算写进 `note`，并将所用库存扫描时间写入 `noteScannedAt`。
 
 今日与本周计划由玩家或 AI 结合可核实的开放日、预算和本机任务入口安排。经玩家确认后按日期通过 `save_plan` 保存，使用 `preflight_plan` 校验。轮次、开放日或可用库存存疑时说明待确认。验号和切号可恢复已识别的普通菜单，使用 `get_run` 核对终态与 `observedUid`，使用 `stop_run` 精确停止。
 
