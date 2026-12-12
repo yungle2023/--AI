@@ -184,11 +184,18 @@ public sealed class AgentPlanTests : IDisposable
             Assert.Equal(new GoalMaterialProgress("精锻用魔矿", "7", "待核算", "待核算", false),
                 Assert.Single(Assert.Single(weaponRow.MaterialGroups).Materials));
             board.ToggleGoalArchiveCommand.Execute(weaponRow);
-            var archived = Assert.Single(Assert.Single(board.GoalAccounts).Weapons.Archived);
+            var archived = Assert.Single(Assert.Single(board.GoalAccounts).Archived);
             Assert.True(archived.Archived);
             Assert.False(Assert.Single(goals.GetSaved(second).Characters).Archived);
+            board.ToggleGoalArchiveCommand.Execute(Assert.Single(Assert.Single(board.GoalAccounts).Characters.Active));
+            var combined = Assert.Single(board.GoalAccounts);
+            Assert.Equal("已归档（2）", combined.ArchivedHeader);
+            Assert.Equal(["角色 · 角色", "西风剑 · 武器"], combined.Archived.Select(card => card.DisplayName));
             board.ToggleGoalArchiveCommand.Execute(archived);
-            Assert.Empty(Assert.Single(board.GoalAccounts).Weapons.Archived);
+            var archivedCharacter = Assert.Single(Assert.Single(board.GoalAccounts).Archived);
+            Assert.Equal(GoalKind.Character, archivedCharacter.Kind);
+            board.ToggleGoalArchiveCommand.Execute(archivedCharacter);
+            Assert.True(Assert.Single(board.GoalAccounts).HasNoArchived);
             Assert.Equal(90, Assert.Single(new GoalService(reopened.UserRoot).GetSaved(second).Weapons).TargetLevel);
         }
         finally { board.OnNavigatedFrom(); }

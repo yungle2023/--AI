@@ -70,7 +70,7 @@
         <DataTemplate x:Key="TrainingCard">
             <ui:Card Padding="12" Margin="0,0,10,8" VerticalAlignment="Top">
                 <StackPanel>
-                    <ui:TextBlock FontTypography="BodyStrong" Text="{Binding Name}" TextWrapping="Wrap" />
+                    <ui:TextBlock FontTypography="BodyStrong" Text="{Binding DisplayName}" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding Progress}" TextWrapping="Wrap" Margin="0,3,0,0"
                                Visibility="{Binding HasProgress, Converter={StaticResource VisibleWhenTrue}}" />
                     <TextBlock Text="{Binding Summary}" Margin="0,3,0,0"
@@ -132,15 +132,6 @@
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                 <ItemsControl ItemsSource="{Binding Active}" ItemTemplate="{StaticResource TrainingCard}"
                               ItemsPanel="{StaticResource GoalGrid}" />
-                <Expander Header="{Binding ArchivedHeader}" Margin="0,4,0,0">
-                    <StackPanel>
-                        <TextBlock Text="暂无已归档目标。" Margin="0,4,0,6"
-                                   Visibility="{Binding HasNoArchived, Converter={StaticResource VisibleWhenTrue}}"
-                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                        <ItemsControl ItemsSource="{Binding Archived}" ItemTemplate="{StaticResource TrainingCard}"
-                                      ItemsPanel="{StaticResource GoalGrid}" />
-                    </StackPanel>
-                </Expander>
             </StackPanel>
         </DataTemplate>
     </UserControl.Resources>
@@ -338,6 +329,15 @@
                                     </ContentControl.Style>
                                 </ContentControl>
                             </Grid>
+                            <Expander Header="{Binding ArchivedHeader}" Margin="0,4,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="暂无已归档目标。" Margin="0,4,0,6"
+                                               Visibility="{Binding HasNoArchived, Converter={StaticResource VisibleWhenTrue}}"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    <ItemsControl ItemsSource="{Binding Archived}" ItemTemplate="{StaticResource TrainingCard}"
+                                                  ItemsPanel="{StaticResource GoalGrid}" />
+                                </StackPanel>
+                            </Expander>
                         </StackPanel>
                     </ui:Card>
                 </DataTemplate>

@@ -99,7 +99,7 @@ public partial class TargetBoardViewModel
                 if (previous.TryGetValue(row.Uid, out var old) && old.Revision == -1 && old.Label == row.AccountLabel)
                     return old;
                 return new GoalAccountSection(row.Uid, row.AccountLabel, "无法读取目标或库存", [],
-                    new(GoalKind.Character, [], []), new(GoalKind.Weapon, [], []), -1, null, null);
+                    new(GoalKind.Character, []), new(GoalKind.Weapon, []), [], -1, null, null);
             }
         }).ToArray();
         if (!sections.SequenceEqual(GoalAccounts)) GoalAccounts = sections;
@@ -158,11 +158,12 @@ public partial class TargetBoardViewModel
 
         return new(row.Uid, row.AccountLabel, view.ScannedAt is { Length: > 0 } time
                 ? $"最近有效库存 · {time}" : "库存待核验", reserves, Section(GoalKind.Character, characters), Section(GoalKind.Weapon, weapons),
+            characters.Concat(weapons).Where(card => card.Archived).ToArray(),
             view.Goals.GoalRevision, view.ScannedAt, view.SourceHash);
 
         static string? Format(string name, int? level) => level is int value ? $"{name} {value}" : null;
         static GoalTrainingSection Section(GoalKind kind, GoalCardRow[] rows) =>
-            new(kind, rows.Where(card => !card.Archived).ToArray(), rows.Where(card => card.Archived).ToArray());
+            new(kind, rows.Where(card => !card.Archived).ToArray());
     }
 
     private static GoalCardRow ToTrainingRow(string uid, GoalKind kind, string id, string name, string? progress,
@@ -398,22 +399,23 @@ public sealed record GoalMaterialProgress(string Name, string Held, string Requi
 public sealed record GoalMaterialGroup(string Name, GoalMaterialProgress[] Materials);
 public enum GoalKind { Reserve, Character, Weapon }
 public sealed record GoalAccountSection(string Uid, string Label, string InventorySummary, GoalReserveCard[] Reserves,
-    GoalTrainingSection Characters, GoalTrainingSection Weapons, long Revision, string? ScannedAt, string? SourceHash)
+    GoalTrainingSection Characters, GoalTrainingSection Weapons, GoalCardRow[] Archived, long Revision, string? ScannedAt, string? SourceHash)
 {
     public bool HasNoReserves => Reserves.Length == 0;
+    public string ArchivedHeader => $"已归档（{Archived.Length}）";
+    public bool HasNoArchived => Archived.Length == 0;
 }
-public sealed record GoalTrainingSection(GoalKind Kind, GoalCardRow[] Active, GoalCardRow[] Archived)
+public sealed record GoalTrainingSection(GoalKind Kind, GoalCardRow[] Active)
 {
     private string Label => Kind == GoalKind.Weapon ? "武器" : "角色";
     public string Title => $"{Label}养成";
     public string EmptyMessage => $"暂无{Label}目标";
-    public string ArchivedHeader => $"已归档（{Archived.Length}）";
     public bool HasNoGoals => Active.Length == 0;
-    public bool HasNoArchived => Archived.Length == 0;
 }
 public sealed record GoalCardRow(string Uid, string Id, GoalKind Kind, string Name, string? Progress, bool Archived, string Summary,
     GoalMaterialGroup[] MaterialGroups, string EmptyMaterialsMessage)
 {
+    public string DisplayName => Archived ? $"{Name} · {(Kind == GoalKind.Weapon ? "武器" : "角色")}" : Name;
     public string ArchiveLabel => Archived ? "恢复目标" : "归档目标";
     public bool HasProgress => !string.IsNullOrWhiteSpace(Progress);
     public bool HasNoMaterials => MaterialGroups.Length == 0;
