@@ -103,9 +103,11 @@ internal sealed partial class AgentRequestHandler
                     {
                         if (data["reserves"] is not JArray reserves || data["characters"] is not JArray characters)
                             throw new PlanException("invalid_goals", "reserves 与 characters 均需提供数组。");
+                        if (data["weapons"] is { Type: not JTokenType.Array })
+                            throw new PlanException("invalid_goals", "weapons 必须为数组。");
                         var goalRevision = ReadNumber("expectedGoalRevision", "invalid_goal_revision");
-                        var (reserveGoals, characterGoals) = ReadGoalInput(reserves, characters);
-                        var saved = goals.Save(uidForGoals, goalRevision, reserveGoals, characterGoals);
+                        var (reserveGoals, characterGoals, weaponGoals) = ReadGoalInput(reserves, characters, data["weapons"] as JArray);
+                        var saved = goals.Save(uidForGoals, goalRevision, reserveGoals, characterGoals, weaponGoals);
                         return InstanceIpcEnvelope.Response(request, saved);
                     }
                     return InstanceIpcEnvelope.Response(request, goals.Get(uidForGoals));
@@ -309,12 +311,12 @@ internal sealed partial class AgentRequestHandler
         return await RunOnUiDispatcherAsync(request, Access, "BetterGI 界面未及时处理计划请求。", ct).ConfigureAwait(false);
     }
 
-    private static (ReserveGoal[] Reserves, CharacterGoal[] Characters) ReadGoalInput(JArray reserves, JArray characters)
+    private static (ReserveGoal[], CharacterGoal[], WeaponGoal[]?) ReadGoalInput(JArray reserves, JArray characters, JArray? weapons)
     {
         static JObject ReadObject(JToken token, params (string Key, JTokenType Type, bool Required)[] fields)
         {
             if (token is not JObject value)
-                throw new PlanException("invalid_goals", "储备、角色、分组和材料项均须为对象。");
+                throw new PlanException("invalid_goals", "储备、角色、武器、分组和材料项均须为对象。");
             foreach (var (key, type, required) in fields)
             {
                 var field = value[key];
@@ -325,16 +327,11 @@ internal sealed partial class AgentRequestHandler
             return value;
         }
 
-        foreach (var reserve in reserves)
-            ReadObject(reserve, ("name", JTokenType.String, true), ("target", JTokenType.Integer, true));
-        foreach (var character in characters)
+        static JObject ReadTrainingCard(JToken token)
         {
-            var goal = ReadObject(character, ("id", JTokenType.String, true), ("name", JTokenType.String, true),
-                ("progress", JTokenType.String, false), ("archived", JTokenType.Boolean, false), ("groups", JTokenType.Array, true),
-                ("trainingTarget", JTokenType.Object, false), ("needsMaterialReview", JTokenType.Boolean, false));
-            if (goal["trainingTarget"] is JObject target)
-                ReadObject(target, ("level", JTokenType.Integer, false), ("normalAttack", JTokenType.Integer, false),
-                    ("elementalSkill", JTokenType.Integer, false), ("elementalBurst", JTokenType.Integer, false));
+            var goal = ReadObject(token, ("id", JTokenType.String, true), ("name", JTokenType.String, true),
+                ("archived", JTokenType.Boolean, false), ("groups", JTokenType.Array, true),
+                ("needsMaterialReview", JTokenType.Boolean, false));
             foreach (var group in (JArray)goal["groups"]!)
             {
                 var materials = ReadObject(group, ("name", JTokenType.String, true), ("materials", JTokenType.Array, true));
@@ -344,10 +341,25 @@ internal sealed partial class AgentRequestHandler
                         ("actionKind", JTokenType.String, false), ("linkedEntryRef", JTokenType.String, false),
                         ("linkedStepId", JTokenType.String, false));
             }
+            return goal;
         }
+
+        foreach (var reserve in reserves)
+            ReadObject(reserve, ("name", JTokenType.String, true), ("target", JTokenType.Integer, true));
+        foreach (var character in characters)
+        {
+            var goal = ReadObject(ReadTrainingCard(character), ("progress", JTokenType.String, false),
+                ("trainingTarget", JTokenType.Object, false));
+            if (goal["trainingTarget"] is JObject target)
+                ReadObject(target, ("level", JTokenType.Integer, false), ("normalAttack", JTokenType.Integer, false),
+                    ("elementalSkill", JTokenType.Integer, false), ("elementalBurst", JTokenType.Integer, false));
+        }
+        if (weapons is not null)
+            foreach (var weapon in weapons)
+                ReadObject(ReadTrainingCard(weapon), ("targetLevel", JTokenType.Integer, false));
         try
         {
-            return (reserves.ToObject<ReserveGoal[]>()!, characters.ToObject<CharacterGoal[]>()!);
+            return (reserves.ToObject<ReserveGoal[]>()!, characters.ToObject<CharacterGoal[]>()!, weapons?.ToObject<WeaponGoal[]>());
         }
         catch (Exception ex) when (ex is JsonException or OverflowException)
         {

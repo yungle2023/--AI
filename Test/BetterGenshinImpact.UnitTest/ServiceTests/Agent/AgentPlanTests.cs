@@ -55,7 +55,7 @@ public sealed class AgentPlanTests : IDisposable
         try
         {
             var account = Assert.Single(board.GoalAccounts);
-            var character = Assert.Single(account.Active);
+            var character = Assert.Single(account.Characters.Active);
             var material = Assert.Single(character.MaterialGroups);
             Assert.Equal(new GoalMaterialProgress("摩拉", "100", "110", "10", false), material.Materials[0]);
             Assert.Equal(new GoalMaterialProgress("祝圣油膏", "0", "2", "2", false), material.Materials[1]);
@@ -101,7 +101,7 @@ public sealed class AgentPlanTests : IDisposable
             board.EditGoalCommand.Execute(character);
             board.TargetLevel = "90";
             board.SaveGoalEditCommand.Execute(null);
-            var pending = Assert.Single(Assert.Single(board.GoalAccounts).Active).MaterialGroups[0].Materials[0];
+            var pending = Assert.Single(Assert.Single(board.GoalAccounts).Characters.Active).MaterialGroups[0].Materials[0];
             Assert.Equal(new GoalMaterialProgress("摩拉", "100", "待核算", "待核算", false), pending);
         }
         finally { board.OnNavigatedFrom(); }
@@ -131,7 +131,7 @@ public sealed class AgentPlanTests : IDisposable
             Assert.Equal(second, Assert.Single(board.GoalAccounts).Uid);
             Assert.Equal(2, board.WeekAccounts.Length);
             board.NewGoalCommand.Execute(second);
-            board.CharacterName = "角色";
+            board.TrainingName = "角色";
             board.TargetLevel = "90";
             board.TargetElementalSkill = "8";
             board.SaveGoalEditCommand.Execute(null);
@@ -142,6 +142,54 @@ public sealed class AgentPlanTests : IDisposable
             Assert.Equal(new CharacterTrainingTarget(90, null, 8, null), saved.TrainingTarget);
             Assert.True(saved.NeedsMaterialReview);
             Assert.Empty(saved.Groups);
+
+            board.NewWeaponGoalCommand.Execute(second);
+            Assert.True(board.EditingTrainingGoal);
+            Assert.False(board.EditingCharacterGoal);
+            Assert.Equal("武器名称", board.TrainingNameLabel);
+            board.TrainingName = "西风剑";
+            board.TargetLevel = "80";
+            board.SaveGoalEditCommand.Execute(null);
+            var account = Assert.Single(board.GoalAccounts);
+            Assert.Single(account.Characters.Active);
+            var weaponRow = Assert.Single(account.Weapons.Active);
+            Assert.Equal("目标等级 80", weaponRow.Progress);
+            Assert.Equal("待 AI 更新材料", weaponRow.Summary);
+            Assert.Empty(goals.GetSaved(first).Weapons);
+            var withWeapon = goals.GetSaved(second);
+            var weapon = Assert.Single(withWeapon.Weapons);
+            Assert.True(weapon.NeedsMaterialReview);
+            Assert.Equal(80, weapon.TargetLevel);
+
+            var groups = new[] { new MaterialGoalGroup("武器经验", [new("精锻用魔矿", 20)]) };
+            goals.Save(second, withWeapon.GoalRevision, withWeapon.Reserves, withWeapon.Characters,
+                [weapon with { Groups = groups, NeedsMaterialReview = false }]);
+            new InventoryStore(reopened.UserRoot).Save(new InventorySnapshot
+            {
+                Uid = second, Integrity = InventoryReportIntegrity.Usable,
+                Items = [new("精锻用魔矿", InventoryItemState.Confirmed, 7, null)]
+            });
+            board.EditGoalCommand.Execute(weaponRow);
+            Assert.Equal("80", board.TargetLevel);
+            board.SaveGoalEditCommand.Execute(null);
+            weaponRow = Assert.Single(Assert.Single(board.GoalAccounts).Weapons.Active);
+            var stock = Assert.Single(Assert.Single(weaponRow.MaterialGroups).Materials);
+            Assert.Equal(new GoalMaterialProgress("精锻用魔矿", "7", "20", "13", false), stock);
+
+            board.EditGoalCommand.Execute(weaponRow);
+            board.TargetLevel = "90";
+            board.SaveGoalEditCommand.Execute(null);
+            weaponRow = Assert.Single(Assert.Single(board.GoalAccounts).Weapons.Active);
+            Assert.Empty(Assert.Single(goals.Get(second).WeaponBalances).Materials);
+            Assert.Equal(new GoalMaterialProgress("精锻用魔矿", "7", "待核算", "待核算", false),
+                Assert.Single(Assert.Single(weaponRow.MaterialGroups).Materials));
+            board.ToggleGoalArchiveCommand.Execute(weaponRow);
+            var archived = Assert.Single(Assert.Single(board.GoalAccounts).Weapons.Archived);
+            Assert.True(archived.Archived);
+            Assert.False(Assert.Single(goals.GetSaved(second).Characters).Archived);
+            board.ToggleGoalArchiveCommand.Execute(archived);
+            Assert.Empty(Assert.Single(board.GoalAccounts).Weapons.Archived);
+            Assert.Equal(90, Assert.Single(new GoalService(reopened.UserRoot).GetSaved(second).Weapons).TargetLevel);
         }
         finally { board.OnNavigatedFrom(); }
     }

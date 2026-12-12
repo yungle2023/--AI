@@ -209,11 +209,25 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             Assert.Equal(1L, (long?)(await Call("get_goals", new { uid }))["goals"]!["goalRevision"]);
             var intent = new[] { new { id = "training-card", name = "角色", trainingTarget = new { level = 90, elementalBurst = 8 },
                 groups = Array.Empty<object>() } };
+            var invalidWeapon = new[] { new { id = "weapon-card", name = "武器", targetLevel = "80", groups = Array.Empty<object>() } };
+            Assert.Equal("invalid_goals", (string?)(await Call("save_goals", new
+                { uid, expectedGoalRevision = 1, reserves = goals.reserves, characters = intent, weapons = invalidWeapon }))["errorCode"]);
+            var weapon = new { id = "weapon-card", name = "武器", targetLevel = 80, groups = Array.Empty<object>() };
             Assert.True((bool)(await Call("save_goals", new
-                { uid, expectedGoalRevision = 1, reserves = goals.reserves, characters = intent }))["success"]!);
-            var pending = (await Call("get_goals", new { uid }))["goals"]!["characters"]![0]!;
+                { uid, expectedGoalRevision = 1, reserves = goals.reserves, characters = intent, weapons = new[] { weapon } }))["success"]!);
+            var training = await Call("get_goals", new { uid });
+            var pending = training["goals"]!["characters"]![0]!;
             Assert.Equal(90, (int?)pending["trainingTarget"]!["level"]);
             Assert.True((bool?)pending["needsMaterialReview"]);
+            Assert.True((bool?)training["goals"]!["weapons"]![0]!["needsMaterialReview"]);
+            Assert.Empty(training["weaponBalances"]![0]!["materials"]!);
+            Assert.Null(training["inventory"]);
+            Assert.True((bool)(await Call("save_goals", new
+                { uid, expectedGoalRevision = 2, reserves = goals.reserves, characters = intent }))["success"]!);
+            Assert.Equal(80, (int?)(await Call("get_goals", new { uid }))["goals"]!["weapons"]![0]!["targetLevel"]);
+            Assert.True((bool)(await Call("save_goals", new
+                { uid, expectedGoalRevision = 3, reserves = goals.reserves, characters = intent, weapons = Array.Empty<object>() }))["success"]!);
+            Assert.Empty((await Call("get_goals", new { uid }))["goals"]!["weapons"]!);
             var inventory = await Call("get_inventory_snapshot", new { uid, names = new[] { "摩拉" } });
             Assert.False((bool)inventory["found"]!);
             Assert.Equal("unknown", (string?)inventory["items"]![0]!["state"]);

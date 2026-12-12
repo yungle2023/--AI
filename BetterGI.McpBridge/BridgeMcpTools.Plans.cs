@@ -131,21 +131,26 @@ public sealed partial class BridgeMcpTools
         SendPlanAsync(AgentOperations.GetInventorySnapshot, new { uid, names, tabs }, ct);
 
     [McpServerTool(Name = "get_goals", ReadOnly = true)]
-    [Description("读取账号目标卡、goalRevision，以及当前库存的三态对账。")]
+    [Description("读取账号储备、角色和武器养成卡、goalRevision，以及当前库存的三态对账。")]
     public Task<string> GetGoalsAsync(string uid, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.GetGoals, new { uid }, ct);
 
     [McpServerTool(Name = "save_goals")]
-    [Description("按 goalRevision 保存账号的完整储备和角色目标清单。required 是当前练度到目标还需消耗的总量，未扣库存。target 是长期储备水位。")]
+    [Description("按 goalRevision 保存账号储备、角色和武器养成目标。required 是当前练度到目标还需消耗的总量，未扣库存。target 是长期储备水位。")]
     public Task<string> SaveGoalsAsync(string uid, long expectedGoalRevision,
         [Description("储备项数组，每项为 {name,target}。")] JsonElement reserves,
         [Description("角色卡数组。保留 trainingTarget（level、normalAttack、elementalSkill、elementalBurst）中的玩家目标。材料分组 groups 为 [{name,materials:[{name,required,note?,noteScannedAt?,actionKind?,linkedEntryRef?,linkedStepId?}]}]。核算并更新 groups 后将 needsMaterialReview 设为 false。")] JsonElement characters,
-        CancellationToken ct = default) =>
-        SendPlanAsync(AgentOperations.SaveGoals, new JObject
+        [Description("可选的完整武器卡数组 {id,name,targetLevel,archived,groups,needsMaterialReview?}。新卡必填目标等级，现有卡保留玩家 targetLevel。groups 和复核语义与角色相同。省略保留原武器卡，传空数组清空。")] JsonElement? weapons = null,
+        CancellationToken ct = default)
+    {
+        var payload = new JObject
         {
             ["uid"] = uid, ["expectedGoalRevision"] = expectedGoalRevision,
             ["reserves"] = ReadJsonToken(reserves), ["characters"] = ReadJsonToken(characters)
-        }, ct);
+        };
+        if (weapons.HasValue) payload["weapons"] = ReadJsonToken(weapons.Value);
+        return SendPlanAsync(AgentOperations.SaveGoals, payload, ct);
+    }
     [McpServerTool(Name = "ingest_inventory_snapshot")]
     [Description("把本机已落盘的 BackpackScanner「扫描结果.txt」按 Agent 最近一次成功验号/切号的 observedUid 写入库存快照。runId 必须是最近一次成功的 verify_account 或 switch_account；其后若有更新的成功核验/切号会拒绝。accountName 仅为脚本账户名称（定位 record），绝不是 UID。无法检测游戏内手动切号。无结果文件则拒绝，不启动游戏、不编造。残缺不覆盖有效快照。")]
     public Task<string> IngestInventorySnapshotAsync(

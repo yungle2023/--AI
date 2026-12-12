@@ -17,11 +17,16 @@ internal sealed record CharacterTrainingTarget(int? Level, int? NormalAttack, in
 }
 internal sealed record CharacterGoal(string Id, string Name, string? Progress, bool Archived, MaterialGoalGroup[] Groups,
     CharacterTrainingTarget? TrainingTarget = null, bool? NeedsMaterialReview = null);
-internal sealed record AccountGoals(string Uid, long GoalRevision, ReserveGoal[] Reserves, CharacterGoal[] Characters);
+internal sealed record WeaponGoal(string Id, string Name, int? TargetLevel, bool Archived, MaterialGoalGroup[] Groups,
+    bool? NeedsMaterialReview = null);
+internal sealed record AccountGoals(string Uid, long GoalRevision, ReserveGoal[] Reserves, CharacterGoal[] Characters)
+{
+    public WeaponGoal[] Weapons { get; init; } = [];
+}
 internal sealed record MaterialBalance(string Name, long Target, string State, int? Count, long? Missing);
-internal sealed record CharacterGoalBalance(string Id, MaterialBalance[] Materials);
+internal sealed record TrainingGoalBalance(string Id, MaterialBalance[] Materials);
 internal sealed record GoalView(AccountGoals Goals, string? ScannedAt, string? SourceHash, MaterialBalance[] ReserveBalances,
-    CharacterGoalBalance[] CharacterBalances)
+    TrainingGoalBalance[] CharacterBalances, TrainingGoalBalance[] WeaponBalances)
 {
     internal InventorySnapshot? Inventory { get; init; }
 }
@@ -57,18 +62,20 @@ internal sealed class GoalService
                 }, count, count is null ? null : Math.Max(0, target - count.Value));
         }
 
-        return new(goals, snapshot?.ScannedAt, snapshot?.SourceHash, goals.Reserves.Select(r => Balance(r.Name, r.Target)).ToArray(),
-            goals.Characters.Select(card =>
+        TrainingGoalBalance TrainingBalance(string id, MaterialGoalGroup[] groups, bool pending)
+        {
+            if (pending && !includePendingInventory) return new(id, []);
+            var rows = groups.SelectMany(group => group.Materials).Select(material =>
             {
-                if (card.NeedsMaterialReview == true && !includePendingInventory)
-                    return new CharacterGoalBalance(card.Id, []);
-                var rows = card.Groups.SelectMany(group => group.Materials).Select(material =>
-                {
-                    var balance = Balance(material.Name, material.Required);
-                    return card.NeedsMaterialReview == true ? balance with { Missing = null } : balance;
-                }).ToArray();
-                return new CharacterGoalBalance(card.Id, rows);
-            }).ToArray()) { Inventory = snapshot };
+                var balance = Balance(material.Name, material.Required);
+                return pending ? balance with { Missing = null } : balance;
+            }).ToArray();
+            return new(id, rows);
+        }
+
+        return new(goals, snapshot?.ScannedAt, snapshot?.SourceHash, goals.Reserves.Select(r => Balance(r.Name, r.Target)).ToArray(),
+            goals.Characters.Select(c => TrainingBalance(c.Id, c.Groups, c.NeedsMaterialReview == true)).ToArray(),
+            goals.Weapons.Select(w => TrainingBalance(w.Id, w.Groups, w.NeedsMaterialReview == true)).ToArray()) { Inventory = snapshot };
     }
 
     internal InventorySnapshot? LoadInventory(string uid) => _inventory.Load(uid);
@@ -79,14 +86,17 @@ internal sealed class GoalService
         lock (Gate) return Read(normalized);
     }
 
-    internal AccountGoals Save(string? uid, long expectedGoalRevision, ReserveGoal[] reserves, CharacterGoal[] characters)
+    internal AccountGoals Save(string? uid, long expectedGoalRevision, ReserveGoal[] reserves, CharacterGoal[] characters,
+        WeaponGoal[]? weapons = null)
     {
         var normalized = PlanService.Uid(uid);
         var normalizedReserves = reserves.Select(r =>
             r is null ? throw Invalid("储备项不能为空。") : r with { Name = Label(r.Name) }).ToArray();
         var normalizedCharacters = characters.Select(NormalizeCharacter).ToArray();
+        var normalizedWeapons = weapons?.Select(NormalizeWeapon).ToArray();
         CheckUnique(normalizedReserves.Select(r => r.Name).ToArray(), "储备名称");
         CheckUnique(normalizedCharacters.Select(c => c.Id).ToArray(), "角色卡 ID");
+        if (normalizedWeapons is not null) CheckUnique(normalizedWeapons.Select(w => w.Id).ToArray(), "武器卡 ID");
         if (normalizedReserves.Any(r => r.Target < 0)) throw Invalid("储备目标必须为非负整数。");
 
         lock (Gate)
@@ -104,11 +114,24 @@ internal sealed class GoalService
                 if (!hasMaterials && target is null)
                     throw Invalid("角色目标至少需要一个等级或天赋目标，或一项材料。");
                 var targetChanged = old is not null && (old.TrainingTarget != target || old.Name != card.Name);
-                var review = card.NeedsMaterialReview ?? (targetChanged ? true : old?.NeedsMaterialReview) ??
-                    (hasMaterials ? null : true);
+                var review = ResolveReview(card.NeedsMaterialReview, old?.NeedsMaterialReview, targetChanged, hasMaterials);
                 return card with { TrainingTarget = target, NeedsMaterialReview = review };
             }).ToArray();
-            var updated = new AccountGoals(normalized, checked(current.GoalRevision + 1), normalizedReserves, merged);
+            var previousWeapons = current.Weapons.ToDictionary(card => card.Id, StringComparer.Ordinal);
+            var mergedWeapons = normalizedWeapons?.Select(card =>
+            {
+                previousWeapons.TryGetValue(card.Id, out var old);
+                var level = card.TargetLevel ?? old?.TargetLevel;
+                if (level is null) throw Invalid("武器目标必须包含目标等级。");
+                var targetChanged = old is not null && (old.TargetLevel != level || old.Name != card.Name);
+                var review = ResolveReview(card.NeedsMaterialReview, old?.NeedsMaterialReview, targetChanged,
+                    card.Groups.Any(group => group.Materials.Length > 0));
+                return card with { TargetLevel = level, NeedsMaterialReview = review };
+            }).ToArray() ?? current.Weapons;
+            var updated = new AccountGoals(normalized, checked(current.GoalRevision + 1), normalizedReserves, merged)
+            {
+                Weapons = mergedWeapons
+            };
             AgentRunService.WriteJsonAtomically(PathFor(normalized), updated);
             return updated;
         }
@@ -120,7 +143,7 @@ internal sealed class GoalService
         if (!File.Exists(path)) return new(uid, 0, [], []);
         var document = JsonConvert.DeserializeObject<AccountGoals>(File.ReadAllText(path));
         if (document is null || document.Uid != uid || document.GoalRevision < 1 ||
-            document.Reserves is null || document.Characters is null)
+            document.Reserves is null || document.Characters is null || document.Weapons is null)
             throw new PlanException("invalid_goals_file", "目标文件无效。");
         return document;
     }
@@ -130,19 +153,34 @@ internal sealed class GoalService
     private static CharacterGoal NormalizeCharacter(CharacterGoal character)
     {
         if (character?.Groups is null) throw Invalid("角色卡必须包含材料分组数组。");
-        var groups = character.Groups.Select(g =>
-        {
-            if (g?.Materials is null) throw Invalid("材料分组必须包含材料数组。");
-            return g with { Name = Label(g.Name), Materials = g.Materials.Select(NormalizeMaterial).ToArray() };
-        }).ToArray();
         if (character.TrainingTarget is { } target &&
             (!target.HasTarget || target.Level is <= 0 || target.NormalAttack is <= 0 ||
              target.ElementalSkill is <= 0 || target.ElementalBurst is <= 0))
             throw Invalid("请填写至少一个目标等级，等级与天赋须为正整数。");
+        return character with { Id = Label(character.Id), Name = Label(character.Name), Groups = NormalizeGroups(character.Groups) };
+    }
+
+    private static WeaponGoal NormalizeWeapon(WeaponGoal weapon)
+    {
+        if (weapon?.Groups is null) throw Invalid("武器卡必须包含材料分组数组。");
+        if (weapon.TargetLevel is <= 0) throw Invalid("武器目标等级须为正整数。");
+        return weapon with { Id = Label(weapon.Id), Name = Label(weapon.Name), Groups = NormalizeGroups(weapon.Groups) };
+    }
+
+    private static MaterialGoalGroup[] NormalizeGroups(MaterialGoalGroup[] input)
+    {
+        var groups = input.Select(group =>
+        {
+            if (group?.Materials is null) throw Invalid("材料分组必须包含材料数组。");
+            return group with { Name = Label(group.Name), Materials = group.Materials.Select(NormalizeMaterial).ToArray() };
+        }).ToArray();
         CheckUnique(groups.Select(g => g.Name).ToArray(), "分组名称");
         CheckUnique(groups.SelectMany(g => g.Materials).Select(m => m.Name).ToArray(), "卡内材料名称");
-        return character with { Id = Label(character.Id), Name = Label(character.Name), Groups = groups };
+        return groups;
     }
+
+    private static bool? ResolveReview(bool? requested, bool? previous, bool targetChanged, bool hasMaterials) =>
+        requested ?? (targetChanged ? true : previous) ?? (hasMaterials ? null : true);
 
     private static MaterialGoal NormalizeMaterial(MaterialGoal material)
     {

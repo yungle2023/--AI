@@ -67,7 +67,7 @@
                 <TextBlock Grid.Column="3" Style="{StaticResource MaterialNumber}" Text="{Binding Gap}" />
             </Grid>
         </DataTemplate>
-        <DataTemplate x:Key="CharacterCard">
+        <DataTemplate x:Key="TrainingCard">
             <ui:Card Padding="12" Margin="0,0,10,8" VerticalAlignment="Top">
                 <StackPanel>
                     <ui:TextBlock FontTypography="BodyStrong" Text="{Binding Name}" TextWrapping="Wrap" />
@@ -124,6 +124,25 @@
                 </StackPanel>
             </ui:Card>
         </DataTemplate>
+        <DataTemplate x:Key="TrainingSection">
+            <StackPanel Margin="0,0,8,8">
+                <ui:TextBlock Text="{Binding Title}" FontTypography="BodyStrong" Margin="0,0,0,4" />
+                <TextBlock Text="{Binding EmptyMessage}" Margin="0,0,0,8"
+                           Visibility="{Binding HasNoGoals, Converter={StaticResource VisibleWhenTrue}}"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                <ItemsControl ItemsSource="{Binding Active}" ItemTemplate="{StaticResource TrainingCard}"
+                              ItemsPanel="{StaticResource GoalGrid}" />
+                <Expander Header="{Binding ArchivedHeader}" Margin="0,4,0,0">
+                    <StackPanel>
+                        <TextBlock Text="暂无已归档目标。" Margin="0,4,0,6"
+                                   Visibility="{Binding HasNoArchived, Converter={StaticResource VisibleWhenTrue}}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <ItemsControl ItemsSource="{Binding Archived}" ItemTemplate="{StaticResource TrainingCard}"
+                                      ItemsPanel="{StaticResource GoalGrid}" />
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+        </DataTemplate>
     </UserControl.Resources>
     <StackPanel>
         <Expander Header="本周安排" Margin="0,4,0,14">
@@ -172,33 +191,35 @@
                  Visibility="{Binding EditingGoals, Converter={StaticResource VisibleWhenTrue}}">
             <StackPanel>
                 <ui:TextBlock Text="{Binding GoalEditorTitle}" FontTypography="BodyStrong" Margin="0,0,0,8" />
-                <StackPanel Visibility="{Binding EditingCharacterGoal, Converter={StaticResource VisibleWhenTrue}}">
-                    <TextBlock Text="角色名称" />
-                    <ui:TextBox Text="{Binding CharacterName, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,8"
-                                AutomationProperties.Name="角色名称" />
+                <StackPanel Visibility="{Binding EditingTrainingGoal, Converter={StaticResource VisibleWhenTrue}}">
+                    <TextBlock Text="{Binding TrainingNameLabel}" />
+                    <ui:TextBox Text="{Binding TrainingName, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,8"
+                                AutomationProperties.Name="{Binding TrainingNameLabel}" />
                     <WrapPanel>
                         <StackPanel Width="106" Margin="0,0,8,8">
-                            <TextBlock Text="角色等级" />
+                            <TextBlock Text="目标等级" />
                             <ui:TextBox Text="{Binding TargetLevel, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0"
-                                        AutomationProperties.Name="角色目标等级" />
+                                        AutomationProperties.Name="目标等级" />
                         </StackPanel>
-                        <StackPanel Width="106" Margin="0,0,8,8">
-                            <TextBlock Text="普通攻击" />
-                            <ui:TextBox Text="{Binding TargetNormalAttack, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0"
-                                        AutomationProperties.Name="普通攻击目标等级" />
-                        </StackPanel>
-                        <StackPanel Width="106" Margin="0,0,8,8">
-                            <TextBlock Text="元素战技" />
-                            <ui:TextBox Text="{Binding TargetElementalSkill, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0"
-                                        AutomationProperties.Name="元素战技目标等级" />
-                        </StackPanel>
-                        <StackPanel Width="106" Margin="0,0,0,8">
-                            <TextBlock Text="元素爆发" />
-                            <ui:TextBox Text="{Binding TargetElementalBurst, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0"
-                                        AutomationProperties.Name="元素爆发目标等级" />
-                        </StackPanel>
+                        <WrapPanel Visibility="{Binding EditingCharacterGoal, Converter={StaticResource VisibleWhenTrue}}">
+                            <StackPanel Width="106" Margin="0,0,8,8">
+                                <TextBlock Text="普通攻击" />
+                                <ui:TextBox Text="{Binding TargetNormalAttack, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0"
+                                            AutomationProperties.Name="普通攻击目标等级" />
+                            </StackPanel>
+                            <StackPanel Width="106" Margin="0,0,8,8">
+                                <TextBlock Text="元素战技" />
+                                <ui:TextBox Text="{Binding TargetElementalSkill, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0"
+                                            AutomationProperties.Name="元素战技目标等级" />
+                            </StackPanel>
+                            <StackPanel Width="106" Margin="0,0,0,8">
+                                <TextBlock Text="元素爆发" />
+                                <ui:TextBox Text="{Binding TargetElementalBurst, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0"
+                                            AutomationProperties.Name="元素爆发目标等级" />
+                            </StackPanel>
+                        </WrapPanel>
                     </WrapPanel>
-                    <TextBlock Text="填写想达到的等级，留空的项目不安排。材料由 AI 根据目标更新。" TextWrapping="Wrap" Margin="0,0,0,4"
+                    <TextBlock Text="材料由 AI 根据目标等级更新。" TextWrapping="Wrap" Margin="0,0,0,4"
                                Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
                 <StackPanel Visibility="{Binding EditingReserveGoal, Converter={StaticResource VisibleWhenTrue}}">
@@ -263,9 +284,13 @@
                                            IsEnabled="{Binding DataContext.CanSelectGoalAccount, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
                                            Command="{Binding DataContext.EditReservesCommand, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
                                            CommandParameter="{Binding Uid}" />
-                                <ui:Button Content="新建角色目标" Margin="0,0,0,4"
+                                <ui:Button Content="新建角色目标" Margin="0,0,8,4"
                                            IsEnabled="{Binding DataContext.CanSelectGoalAccount, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
                                            Command="{Binding DataContext.NewGoalCommand, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
+                                           CommandParameter="{Binding Uid}" />
+                                <ui:Button Content="新建武器目标" Margin="0,0,0,4"
+                                           IsEnabled="{Binding DataContext.CanSelectGoalAccount, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
+                                           Command="{Binding DataContext.NewWeaponGoalCommand, RelativeSource={RelativeSource AncestorType=pages:TargetBoardGoals}}"
                                            CommandParameter="{Binding Uid}" />
                             </WrapPanel>
                             <ui:TextBlock Text="长期储备" FontTypography="BodyStrong" Margin="0,0,0,4" />
@@ -274,21 +299,45 @@
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                             <ItemsControl ItemsSource="{Binding Reserves}" ItemTemplate="{StaticResource ReserveCard}"
                                           ItemsPanel="{StaticResource ReserveGrid}" />
-                            <ui:TextBlock Text="角色养成" FontTypography="BodyStrong" Margin="0,0,0,4" />
-                            <TextBlock Text="暂无角色目标" Margin="0,0,0,8"
-                                       Visibility="{Binding HasNoGoals, Converter={StaticResource VisibleWhenTrue}}"
-                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                            <ItemsControl ItemsSource="{Binding Active}" ItemTemplate="{StaticResource CharacterCard}"
-                                          ItemsPanel="{StaticResource GoalGrid}" />
-                            <Expander Header="{Binding ArchivedHeader}" Margin="0,4,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="暂无已归档目标。" Margin="0,4,0,6"
-                                               Visibility="{Binding HasNoArchived, Converter={StaticResource VisibleWhenTrue}}"
-                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                    <ItemsControl ItemsSource="{Binding Archived}" ItemTemplate="{StaticResource CharacterCard}"
-                                                  ItemsPanel="{StaticResource GoalGrid}" />
-                                </StackPanel>
-                            </Expander>
+                            <Grid x:Name="TrainingGrid">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <ContentControl Content="{Binding Characters}" ContentTemplate="{StaticResource TrainingSection}"
+                                                HorizontalContentAlignment="Stretch">
+                                    <ContentControl.Style>
+                                        <Style TargetType="ContentControl">
+                                            <Setter Property="Grid.ColumnSpan" Value="2" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ActualWidth, ElementName=TrainingGrid, Converter={StaticResource AdaptiveUniformGridColumnsConverter}, ConverterParameter='400,2'}" Value="2">
+                                                    <Setter Property="Grid.ColumnSpan" Value="1" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ContentControl.Style>
+                                </ContentControl>
+                                <ContentControl Content="{Binding Weapons}" ContentTemplate="{StaticResource TrainingSection}"
+                                                HorizontalContentAlignment="Stretch">
+                                    <ContentControl.Style>
+                                        <Style TargetType="ContentControl">
+                                            <Setter Property="Grid.Row" Value="1" />
+                                            <Setter Property="Grid.ColumnSpan" Value="2" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ActualWidth, ElementName=TrainingGrid, Converter={StaticResource AdaptiveUniformGridColumnsConverter}, ConverterParameter='400,2'}" Value="2">
+                                                    <Setter Property="Grid.Row" Value="0" />
+                                                    <Setter Property="Grid.Column" Value="1" />
+                                                    <Setter Property="Grid.ColumnSpan" Value="1" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ContentControl.Style>
+                                </ContentControl>
+                            </Grid>
                         </StackPanel>
                     </ui:Card>
                 </DataTemplate>

@@ -42,9 +42,9 @@ public partial class TargetBoardViewModel
     [NotifyPropertyChangedFor(nameof(CanSelectGoalAccount))]
     private bool _editingGoals;
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(EditingReserveGoal))]
-    private bool _editingCharacterGoal;
-    [ObservableProperty] private string _characterName = "";
+    [NotifyPropertyChangedFor(nameof(EditingReserveGoal), nameof(EditingTrainingGoal), nameof(EditingCharacterGoal), nameof(TrainingNameLabel))]
+    private GoalKind _draftKind;
+    [ObservableProperty] private string _trainingName = "";
     [ObservableProperty] private string _targetLevel = "";
     [ObservableProperty] private string _targetNormalAttack = "";
     [ObservableProperty] private string _targetElementalSkill = "";
@@ -52,7 +52,10 @@ public partial class TargetBoardViewModel
     [ObservableProperty] private string _goalEditorTitle = "";
 
     public bool CanSelectGoalAccount => !EditingGoals;
-    public bool EditingReserveGoal => !EditingCharacterGoal;
+    public bool EditingReserveGoal => DraftKind == GoalKind.Reserve;
+    public bool EditingTrainingGoal => !EditingReserveGoal;
+    public bool EditingCharacterGoal => DraftKind == GoalKind.Character;
+    public string TrainingNameLabel => EditingCharacterGoal ? "角色名称" : "武器名称";
     public bool ShowingOneGoalAccount => GoalFilter is not (null or AllGoalAccounts);
     public bool ShowingAllGoalAccounts => !ShowingOneGoalAccount;
 
@@ -95,7 +98,8 @@ public partial class TargetBoardViewModel
                 UpdateReserveDraftHoldings(row.Uid, null);
                 if (previous.TryGetValue(row.Uid, out var old) && old.Revision == -1 && old.Label == row.AccountLabel)
                     return old;
-                return new GoalAccountSection(row.Uid, row.AccountLabel, "无法读取目标或库存", [], [], [], -1, null, null);
+                return new GoalAccountSection(row.Uid, row.AccountLabel, "无法读取目标或库存", [],
+                    new(GoalKind.Character, [], []), new(GoalKind.Weapon, [], []), -1, null, null);
             }
         }).ToArray();
         if (!sections.SequenceEqual(GoalAccounts)) GoalAccounts = sections;
@@ -135,30 +139,43 @@ public partial class TargetBoardViewModel
             .Concat(view.ReserveBalances.Where(balance => !EditableReserveNames.Contains(balance.Name) && balance.Name != CrownOfInsight)
                 .Select(balance => new GoalReserveCard(balance.Name, [ToReserveStock(null, balance)])))
             .ToArray();
-        var cards = view.Goals.Characters.Select((card, index) =>
+        var characters = view.Goals.Characters.Select((card, index) =>
         {
-            var matches = view.CharacterBalances[index].Materials;
-            var summary = card.NeedsMaterialReview == true ? "待 AI 更新材料" : matches.Length == 0 ? "暂无材料需求" :
-                $"按本卡核对 · 已备齐 {matches.Count(b => b.Missing == 0)} / {matches.Length} 种";
             var target = card.TrainingTarget;
             var levels = target is null ? card.Progress : string.Join(" · ", new[]
             {
                 Format("等级", target.Level), Format("普攻", target.NormalAttack),
                 Format("战技", target.ElementalSkill), Format("爆发", target.ElementalBurst)
             }.OfType<string>());
-            var byName = matches.ToDictionary(balance => balance.Name, StringComparer.Ordinal);
-            var materialGroups = card.Groups.Where(group => group.Materials.Length > 0).Select(group =>
-                new GoalMaterialGroup(group.Name, group.Materials.Select(item => ToGoalMaterial(byName[item.Name],
-                    card.NeedsMaterialReview == true, item.Name == CrownOfInsight || item.ActionKind == "manual")).ToArray())).ToArray();
-            var emptyMessage = card.NeedsMaterialReview == true ? "AI 更新材料后显示持有量与缺口。" : "暂无材料需求。";
-            return new GoalCardRow(row.Uid, card.Id, card.Name, levels, card.Archived, summary, materialGroups, emptyMessage);
+            return ToTrainingRow(row.Uid, GoalKind.Character, card.Id, card.Name, levels, card.Archived,
+                card.NeedsMaterialReview == true, card.Groups, view.CharacterBalances[index].Materials);
+        }).ToArray();
+        var weapons = view.Goals.Weapons.Select((card, index) =>
+        {
+            return ToTrainingRow(row.Uid, GoalKind.Weapon, card.Id, card.Name, Format("目标等级", card.TargetLevel),
+                card.Archived, card.NeedsMaterialReview == true, card.Groups, view.WeaponBalances[index].Materials);
         }).ToArray();
 
         return new(row.Uid, row.AccountLabel, view.ScannedAt is { Length: > 0 } time
-                ? $"最近有效库存 · {time}" : "库存待核验", reserves, cards.Where(card => !card.Archived).ToArray(),
-            cards.Where(card => card.Archived).ToArray(), view.Goals.GoalRevision, view.ScannedAt, view.SourceHash);
+                ? $"最近有效库存 · {time}" : "库存待核验", reserves, Section(GoalKind.Character, characters), Section(GoalKind.Weapon, weapons),
+            view.Goals.GoalRevision, view.ScannedAt, view.SourceHash);
 
         static string? Format(string name, int? level) => level is int value ? $"{name} {value}" : null;
+        static GoalTrainingSection Section(GoalKind kind, GoalCardRow[] rows) =>
+            new(kind, rows.Where(card => !card.Archived).ToArray(), rows.Where(card => card.Archived).ToArray());
+    }
+
+    private static GoalCardRow ToTrainingRow(string uid, GoalKind kind, string id, string name, string? progress,
+        bool archived, bool pending, MaterialGoalGroup[] groups, MaterialBalance[] balances)
+    {
+        var summary = pending ? "待 AI 更新材料" : balances.Length == 0 ? "暂无材料需求" :
+            $"按本卡核对 · 已备齐 {balances.Count(balance => balance.Missing == 0)} / {balances.Length} 种";
+        var byName = balances.ToDictionary(balance => balance.Name, StringComparer.Ordinal);
+        var materialGroups = groups.Where(group => group.Materials.Length > 0).Select(group =>
+            new GoalMaterialGroup(group.Name, group.Materials.Select(item => ToGoalMaterial(byName[item.Name],
+                pending, item.Name == CrownOfInsight || item.ActionKind == "manual")).ToArray())).ToArray();
+        var emptyMessage = pending ? "AI 更新材料后显示持有量与缺口。" : "暂无材料需求。";
+        return new(uid, id, kind, name, progress, archived, summary, materialGroups, emptyMessage);
     }
 
     private static int? HeldCount(InventorySnapshot? snapshot, string name) =>
@@ -204,34 +221,44 @@ public partial class TargetBoardViewModel
         RefreshGoalBoard();
     }
 
-    [RelayCommand] private void EditReserves(string? uid) => Guard(() => BeginGoalDraft(uid, false, null));
-    [RelayCommand] private void NewGoal(string? uid) => Guard(() => BeginGoalDraft(uid, true, null));
+    [RelayCommand] private void EditReserves(string? uid) => Guard(() => BeginGoalDraft(uid, GoalKind.Reserve, null));
+    [RelayCommand] private void NewGoal(string? uid) => Guard(() => BeginGoalDraft(uid, GoalKind.Character, null));
+    [RelayCommand] private void NewWeaponGoal(string? uid) => Guard(() => BeginGoalDraft(uid, GoalKind.Weapon, null));
     [RelayCommand] private void EditGoal(GoalCardRow? row) => Guard(() =>
     {
-        if (row is not null) BeginGoalDraft(row.Uid, true, row.Id);
+        if (row is not null) BeginGoalDraft(row.Uid, row.Kind, row.Id);
     });
 
-    private void BeginGoalDraft(string? uid, bool character, string? id)
+    private void BeginGoalDraft(string? uid, GoalKind kind, string? id)
     {
         if (!CanLeaveGoalDraft() || !Accounts.Contains(uid, StringComparer.Ordinal)) return;
-        _draftBase = _goals.GetSaved(uid);
+        var saved = _goals.GetSaved(uid);
+        var character = kind == GoalKind.Character && id is not null ? saved.Characters.FirstOrDefault(c => c.Id == id) : null;
+        var weapon = kind == GoalKind.Weapon && id is not null ? saved.Weapons.FirstOrDefault(w => w.Id == id) : null;
+        if (id is not null && character is null && weapon is null)
+            throw new PlanException("goal_not_found", "该养成目标已移除。");
+        _draftBase = saved;
         _editingCardId = id;
-        EditingCharacterGoal = character;
-        var existing = _draftBase.Characters.FirstOrDefault(c => c.Id == id);
-        if (id is not null && existing is null) throw new PlanException("goal_not_found", "该角色目标已移除。");
-        CharacterName = existing?.Name ?? "";
-        var target = existing?.TrainingTarget;
-        TargetLevel = FormatInput(target?.Level);
+        DraftKind = kind;
+        TrainingName = character?.Name ?? weapon?.Name ?? "";
+        var target = character?.TrainingTarget;
+        TargetLevel = FormatInput(target?.Level ?? weapon?.TargetLevel);
         TargetNormalAttack = FormatInput(target?.NormalAttack);
         TargetElementalSkill = FormatInput(target?.ElementalSkill);
         TargetElementalBurst = FormatInput(target?.ElementalBurst);
-        var title = character ? (id is null ? "新建角色目标" : "编辑角色目标") : "编辑长期储备";
+        var action = id is null ? "新建" : "编辑";
+        var title = kind switch
+        {
+            GoalKind.Character => $"{action}角色目标",
+            GoalKind.Weapon => $"{action}武器目标",
+            _ => "编辑长期储备"
+        };
         GoalEditorTitle = $"{title} · {uid}";
-        ReserveDraft = character ? [] : CommonReserveCards.Select(card =>
+        ReserveDraft = EditingTrainingGoal ? [] : CommonReserveCards.Select(card =>
             new GoalReserveDraftCard(card.Name, card.Items.Select(item =>
                 new GoalReserveDraft(item.Item, item.Label,
                     Array.Find(_draftBase.Reserves, reserve => reserve.Name == item.Item)?.Target)).ToArray())).ToArray();
-        if (!character)
+        if (EditingReserveGoal)
         {
             try { UpdateReserveDraftHoldings(_draftBase.Uid, _goals.LoadInventory(_draftBase.Uid)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException)
@@ -268,13 +295,14 @@ public partial class TargetBoardViewModel
             throw new PlanException("goal_account_changed", "目标草稿所属账号已移除，请取消编辑。");
         var reserves = existing.Reserves;
         var characters = existing.Characters;
+        WeaponGoal[]? weapons = null;
         if (EditingCharacterGoal)
         {
             var original = characters.FirstOrDefault(c => c.Id == _editingCardId);
             var target = new CharacterTrainingTarget(ParseTarget(TargetLevel, "角色等级"), ParseTarget(TargetNormalAttack, "普通攻击"),
                 ParseTarget(TargetElementalSkill, "元素战技"), ParseTarget(TargetElementalBurst, "元素爆发"));
             if (!target.HasTarget) throw new PlanException("invalid_goals", "至少填写一个等级或天赋目标。");
-            var name = CharacterName.Trim();
+            var name = TrainingName.Trim();
             var changed = original is null || original.TrainingTarget != target || original.Name != name;
             var card = new CharacterGoal(original?.Id ?? Guid.NewGuid().ToString("N"), name,
                 original?.Progress, original?.Archived ?? false, original?.Groups ?? [], target,
@@ -282,13 +310,24 @@ public partial class TargetBoardViewModel
             characters = original is null ? characters.Append(card).ToArray()
                 : characters.Select(c => c.Id == card.Id ? card : c).ToArray();
         }
+        else if (DraftKind == GoalKind.Weapon)
+        {
+            var original = existing.Weapons.FirstOrDefault(w => w.Id == _editingCardId);
+            var level = ParseTarget(TargetLevel, "武器等级") ?? throw new PlanException("invalid_goals", "请填写武器目标等级。");
+            var name = TrainingName.Trim();
+            var changed = original is null || original.TargetLevel != level || original.Name != name;
+            var card = new WeaponGoal(original?.Id ?? Guid.NewGuid().ToString("N"), name, level,
+                original?.Archived ?? false, original?.Groups ?? [], changed ? true : original!.NeedsMaterialReview);
+            weapons = original is null ? existing.Weapons.Append(card).ToArray()
+                : existing.Weapons.Select(w => w.Id == card.Id ? card : w).ToArray();
+        }
         else
             reserves = ReserveDraft.SelectMany(card => card.Items).Where(row => !string.IsNullOrWhiteSpace(row.Amount))
                 .Select(row => new ReserveGoal(row.Name, row.ParseAmount()))
                 .Concat(existing.Reserves.Where(reserve => !EditableReserveNames.Contains(reserve.Name)))
                 .ToArray();
 
-        _goals.Save(existing.Uid, existing.GoalRevision, reserves, characters);
+        _goals.Save(existing.Uid, existing.GoalRevision, reserves, characters, weapons);
         CancelGoalEdit();
         RefreshGoalBoard();
         Status = "目标已保存。";
@@ -303,10 +342,19 @@ public partial class TargetBoardViewModel
     private void ToggleGoalArchive(GoalCardRow? row) => Guard(() =>
     {
         if (!CanLeaveGoalDraft() || row is null || !Accounts.Contains(row.Uid, StringComparer.Ordinal)) return;
-        var current = _goals.Get(row.Uid).Goals;
-        if (!current.Characters.Any(card => card.Id == row.Id && card.Archived == row.Archived)) return;
-        var updated = current.Characters.Select(card => card.Id == row.Id ? card with { Archived = !row.Archived } : card).ToArray();
-        _goals.Save(current.Uid, current.GoalRevision, current.Reserves, updated);
+        var current = _goals.GetSaved(row.Uid);
+        if (row.Kind == GoalKind.Weapon)
+        {
+            if (!current.Weapons.Any(card => card.Id == row.Id && card.Archived == row.Archived)) return;
+            var weapons = current.Weapons.Select(card => card.Id == row.Id ? card with { Archived = !row.Archived } : card).ToArray();
+            _goals.Save(current.Uid, current.GoalRevision, current.Reserves, current.Characters, weapons);
+        }
+        else
+        {
+            if (!current.Characters.Any(card => card.Id == row.Id && card.Archived == row.Archived)) return;
+            var characters = current.Characters.Select(card => card.Id == row.Id ? card with { Archived = !row.Archived } : card).ToArray();
+            _goals.Save(current.Uid, current.GoalRevision, current.Reserves, characters);
+        }
         RefreshGoalBoard();
     });
 
@@ -314,14 +362,19 @@ public partial class TargetBoardViewModel
     private void DeleteGoal(GoalCardRow? row) => Guard(() =>
     {
         if (!CanLeaveGoalDraft() || row is null || !Accounts.Contains(row.Uid, StringComparer.Ordinal)) return;
-        var current = _goals.Get(row.Uid).Goals;
-        if (!current.Characters.Any(card => card.Id == row.Id)) return;
-        if (ThemedMessageBox.Show($"删除角色目标「{row.Name}」？", "目标看板",
+        var current = _goals.GetSaved(row.Uid);
+        var weapon = row.Kind == GoalKind.Weapon;
+        if (!(weapon ? current.Weapons.Any(card => card.Id == row.Id) : current.Characters.Any(card => card.Id == row.Id))) return;
+        var title = weapon ? "武器目标" : "角色目标";
+        if (ThemedMessageBox.Show($"删除{title}「{row.Name}」？", "目标看板",
                 MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
-        var updated = current.Characters.Where(card => card.Id != row.Id).ToArray();
-        _goals.Save(current.Uid, current.GoalRevision, current.Reserves, updated);
+        if (weapon)
+            _goals.Save(current.Uid, current.GoalRevision, current.Reserves, current.Characters,
+                current.Weapons.Where(card => card.Id != row.Id).ToArray());
+        else
+            _goals.Save(current.Uid, current.GoalRevision, current.Reserves, current.Characters.Where(card => card.Id != row.Id).ToArray());
         RefreshGoalBoard();
-        Status = "角色目标已删除。";
+        Status = $"{title}已删除。";
     });
 
     private bool CanLeaveGoalDraft()
@@ -343,15 +396,22 @@ public sealed record GoalReserveStock(string? Label, string Held, string Target,
 }
 public sealed record GoalMaterialProgress(string Name, string Held, string Required, string Gap, bool Manual);
 public sealed record GoalMaterialGroup(string Name, GoalMaterialProgress[] Materials);
+public enum GoalKind { Reserve, Character, Weapon }
 public sealed record GoalAccountSection(string Uid, string Label, string InventorySummary, GoalReserveCard[] Reserves,
-    GoalCardRow[] Active, GoalCardRow[] Archived, long Revision, string? ScannedAt, string? SourceHash)
+    GoalTrainingSection Characters, GoalTrainingSection Weapons, long Revision, string? ScannedAt, string? SourceHash)
 {
+    public bool HasNoReserves => Reserves.Length == 0;
+}
+public sealed record GoalTrainingSection(GoalKind Kind, GoalCardRow[] Active, GoalCardRow[] Archived)
+{
+    private string Label => Kind == GoalKind.Weapon ? "武器" : "角色";
+    public string Title => $"{Label}养成";
+    public string EmptyMessage => $"暂无{Label}目标";
     public string ArchivedHeader => $"已归档（{Archived.Length}）";
     public bool HasNoGoals => Active.Length == 0;
-    public bool HasNoReserves => Reserves.Length == 0;
     public bool HasNoArchived => Archived.Length == 0;
 }
-public sealed record GoalCardRow(string Uid, string Id, string Name, string? Progress, bool Archived, string Summary,
+public sealed record GoalCardRow(string Uid, string Id, GoalKind Kind, string Name, string? Progress, bool Archived, string Summary,
     GoalMaterialGroup[] MaterialGroups, string EmptyMaterialsMessage)
 {
     public string ArchiveLabel => Archived ? "恢复目标" : "归档目标";
