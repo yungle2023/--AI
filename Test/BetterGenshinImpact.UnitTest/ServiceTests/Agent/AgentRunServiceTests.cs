@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Agent;
@@ -13,6 +14,70 @@ namespace BetterGenshinImpact.UnitTest.ServiceTests.Agent;
 
 public class AgentRunServiceTests
 {
+    [Theory]
+    [InlineData(188806053, AgentRunStates.Succeeded)]
+    [InlineData(206677049, AgentRunStates.Failed)]
+    public async Task SwitchAndScanUsesOneRunAndOnlyScansTheVerifiedTarget(int observed, string expectedState)
+    {
+        const string uid = "188806053";
+        var root = CreateTempInstallRoot();
+        using var semaphore = new SemaphoreSlim(1);
+        var order = new List<string>();
+        var runs = new AgentRunService(() => root, semaphore, executor: (_, _) => Task.CompletedTask,
+            accountExecutor: (_, target, _) =>
+            {
+                Assert.Equal(uid, target?.Uid);
+                order.Add("verify");
+                return Task.FromResult(observed);
+            },
+            inventoryScanExecutor: (targetUid, _, _) =>
+            {
+                Assert.Equal(uid, targetUid);
+                order.Add("scan");
+                return Task.CompletedTask;
+            });
+        try
+        {
+            var result = runs.SubmitSwitchAndInventoryScan(uid, 1, new AllConfig(), () =>
+                new SavedAccountTarget(uid, new HashSet<string>(), new HashSet<string>(), new HashSet<string> { uid }));
+            Assert.True(result.Success);
+            var finished = await WaitForTerminalAsync(runs, result.Snapshot!.RunId);
+            Assert.Equal(expectedState, finished.State);
+            Assert.True(finished.SwitchAccount);
+            Assert.Single(runs.ListKnownRuns());
+            if (expectedState == AgentRunStates.Succeeded)
+            {
+                Assert.Equal(uid, finished.ObservedUid);
+                Assert.Equal(["verify", "scan"], order);
+            }
+            else
+            {
+                Assert.Equal("uid_mismatch", finished.ErrorCode);
+                Assert.Equal(["verify"], order);
+            }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void ScriptRepositoryDataSeparatesInstallationsAndKeepsExistingCaches()
+    {
+        var root = CreateTempInstallRoot();
+        try
+        {
+            var local = Path.Combine(root, "LocalAppData");
+            var first = Path.Combine(root, "First");
+            var second = Path.Combine(root, "Second");
+            Assert.NotEqual(ScriptRepositoryData.CacheRoot(first, local), ScriptRepositoryData.CacheRoot(second, local));
+            Assert.Equal(ScriptRepositoryData.ProfileRoot(first, local),
+                ScriptRepositoryData.ProfileRoot(first + Path.DirectorySeparatorChar, local));
+            Assert.StartsWith(local, ScriptRepositoryData.CacheRoot(first, local));
+            var legacy = Directory.CreateDirectory(Path.Combine(first, "Repos")).FullName;
+            Assert.Equal(legacy, ScriptRepositoryData.CacheRoot(first, local));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public async Task StartGameToolSubmitsCaptureStartupThroughRunningInstance()
     {

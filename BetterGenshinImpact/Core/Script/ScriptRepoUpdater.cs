@@ -63,7 +63,8 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
     public Task? CommandLineAutoUpdateTask { get; set; }
 
     // 仓储位置
-    public static readonly string ReposPath = Global.Absolute("Repos");
+    private static readonly string LocalAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    public static readonly string ReposPath = ScriptRepositoryData.CacheRoot(Global.StartUpPath, LocalAppData);
 
     // 仓储临时目录 用于下载与解压
     public static readonly string ReposTempPath = Path.Combine(ReposPath, "Temp");
@@ -112,6 +113,7 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
     };
 
     private WebpageWindow? _webWindow;
+    private bool _openingRepoBrowser;
 
     // [Obsolete]
     // public void AutoUpdate()
@@ -2909,7 +2911,47 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
             : (string.Empty, string.Empty);
     }
 
-    public void OpenLocalRepoInWebView()
+    public async Task OpenRepositoryBrowserAsync(bool focusInventoryScanner = false)
+    {
+        if (_openingRepoBrowser) return;
+        _openingRepoBrowser = true;
+        try
+        {
+            if (!File.Exists(Path.Combine(RepoWebAssetsPath, "index.html")))
+                throw new FileNotFoundException("当前安装缺少脚本仓库网页，请重新构建或安装完整分发包。");
+            if (_webWindow is { IsVisible: true } existing)
+            {
+                existing.Activate();
+                if (focusInventoryScanner) await FocusInventoryScannerAsync(existing);
+                return;
+            }
+
+            var config = TaskContext.Instance().Config.ScriptConfig;
+            if (RepoWebBridge.FindRepoJsonPath() is null)
+            {
+                var url = ResolveRepoUrl(config);
+                if (string.IsNullOrWhiteSpace(url))
+                    throw new InvalidOperationException("请先在脚本仓库设置中选择有效的更新渠道。");
+                Toast.Information("首次同步脚本仓库，请稍候。");
+                await Task.Run(() => UpdateCenterRepoByGit(url, null));
+                if (RepoWebBridge.FindRepoJsonPath() is null)
+                    throw new InvalidOperationException("同步完成后未找到仓库索引，请检查仓库地址。");
+            }
+            config.ScriptRepoHintDotVisible = false;
+            await OpenLocalRepoInWebViewAsync(focusInventoryScanner);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "打开脚本仓库失败");
+            await ThemedMessageBox.ErrorAsync($"打开脚本仓库失败：{ex.Message}");
+        }
+        finally
+        {
+            _openingRepoBrowser = false;
+        }
+    }
+
+    private async Task OpenLocalRepoInWebViewAsync(bool focusInventoryScanner)
     {
         UpdateSubscribedScriptPaths();
         if (_webWindow is not { IsVisible: true })
@@ -2951,7 +2993,8 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 state = scriptConfig.WebviewState;
             }
             
-            _webWindow = new WebpageWindow
+            var profile = Path.Combine(ScriptRepositoryData.ProfileRoot(Global.StartUpPath, LocalAppData), "WebView2");
+            var window = new WebpageWindow(profile)
             {
                 Title = "Genshin Copilot Scripts | BetterGI 脚本本地中央仓库",
                 Width = width,
@@ -2962,7 +3005,8 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 WindowState = state
             };
             // 关闭时保存窗口位置与大小
-            _webWindow.Closed += (s, e) =>
+            _webWindow = window;
+            window.Closed += (s, e) =>
             {
                 if (_webWindow != null)
                 {
@@ -2976,22 +3020,21 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 _webWindow = null;
             };
 
-            _webWindow.Panel!.DownloadFolderPath = MapPathingViewModel.PathJsonPath;
-            // _webWindow.NavigateToFile(Global.Absolute(@"Assets\Web\ScriptRepo\index.html"));
-            _webWindow.Panel!.OnWebViewInitializedAction = () =>
+            var panel = window.Panel!;
+            panel.DownloadFolderPath = MapPathingViewModel.PathJsonPath;
+            panel.OnWebViewInitializedAction = () =>
             {
-                _webWindow.Panel!.WebView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                var core = panel.WebView.CoreWebView2;
+                core.SetVirtualHostNameToFolderMapping(
                     "bettergi.local",
                     RepoWebAssetsPath,
                     CoreWebView2HostResourceAccessKind.Allow
                 );
 
-                // _webWindow.Panel!.WebView.CoreWebView2.Navigate("https://bettergi.local/index.html");
-
-                _webWindow.Panel!.WebView.CoreWebView2.AddHostObjectToScript("repoWebBridge", new RepoWebBridge());
+                core.AddHostObjectToScript("repoWebBridge", new RepoWebBridge());
 
                 // 允许内部外链使用默认浏览器打开
-                _webWindow.Panel!.WebView.CoreWebView2.NewWindowRequested += (sender, e) =>
+                core.NewWindowRequested += (sender, e) =>
                 {
                     var psi = new ProcessStartInfo
                     {
@@ -3004,12 +3047,61 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 };
             };
 
-            _webWindow.NavigateToUri(new Uri("https://bettergi.local/index.html"));
-            _webWindow.Show();
+            panel.OnNavigationCompletedAction = async navigation =>
+            {
+                if (!navigation.IsSuccess && navigation.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                {
+                    _logger.LogWarning("加载脚本仓库网页失败：{WebErrorStatus}", navigation.WebErrorStatus);
+                    panel.ShowFailure($"加载脚本仓库网页失败（{navigation.WebErrorStatus}）。请关闭此窗口后重试。");
+                }
+                else if (navigation.IsSuccess && focusInventoryScanner)
+                {
+                    await FocusInventoryScannerAsync(window);
+                }
+            };
+            window.Show();
+            await panel.NavigateToUriAsync(new Uri("https://bettergi.local/index.html"));
         }
         else
         {
             _webWindow.Activate();
+        }
+    }
+
+    private async Task FocusInventoryScannerAsync(WebpageWindow window)
+    {
+        try
+        {
+            if (window.Panel?.WebView?.CoreWebView2 is not { } core) return;
+            if (!Uri.TryCreate(core.Source, UriKind.Absolute, out var source) || source.Host != "bettergi.local") return;
+            // The supplied repository frontend exposes the JS menu item for its own onboarding guide.
+            await core.ExecuteScriptAsync("""
+                (() => {
+                    let attempts = 0;
+                    let selected = false;
+                    const focusScanner = () => {
+                        const category = document.querySelector('#menu-item-2');
+                        if (!selected && category) {
+                            category.click();
+                            selected = true;
+                            setTimeout(focusScanner, 100);
+                            return;
+                        }
+                        const search = document.querySelector('.script-search input');
+                        if (selected && search) {
+                            search.value = 'BackpackScanner';
+                            search.dispatchEvent(new Event('input', { bubbles: true }));
+                        } else if (++attempts < 60) {
+                            setTimeout(focusScanner, 100);
+                        }
+                    };
+                    focusScanner();
+                })()
+                """);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "脚本仓库未能定位 BackpackScanner");
         }
     }
 

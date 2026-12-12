@@ -8,6 +8,7 @@ using System.Net;
 using System.Security.AccessControl;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using BetterGenshinImpact.Core.Config;
@@ -29,7 +30,9 @@ public class WebpagePanel : UserControl
     
     public Action<CoreWebView2NavigationCompletedEventArgs>? OnNavigationCompletedAction { get; set; }
 
-    public WebpagePanel()
+    public WebpagePanel() : this(null) { }
+
+    internal WebpagePanel(string? profilePath)
     {
         if (!IsWebView2Available())
         {
@@ -37,18 +40,20 @@ public class WebpagePanel : UserControl
         }
         else
         {
-            EnsureWebView2DataFolder();
+            if (profilePath is null) EnsureWebView2DataFolder();
+            else Directory.CreateDirectory(profilePath);
             _webView = new WebView2()
             {
                 CreationProperties = new CoreWebView2CreationProperties
                 {
-                    UserDataFolder = Path.Combine(new FileInfo(Environment.ProcessPath!).DirectoryName!, @"WebView2Data\\"),
+                    UserDataFolder = profilePath ?? Path.Combine(new FileInfo(Environment.ProcessPath!).DirectoryName!, @"WebView2Data\\"),
 
                     // TODO: change the theme from `md2html.html` to fit it firstly.
                     // AdditionalBrowserArguments = "--enable-features=WebContentsForceDark"
                 }
             };
-            _webView.CoreWebView2InitializationCompleted += WebView_CoreWebView2InitializationCompleted;
+            if (profilePath is null)
+                _webView.CoreWebView2InitializationCompleted += WebView_CoreWebView2InitializationCompleted;
             _webView.NavigationStarting += NavigationStarting_CancelNavigation;
             _webView.NavigationCompleted += WebView_NavigationCompleted;
 
@@ -86,17 +91,19 @@ public class WebpagePanel : UserControl
         if (e.IsSuccess)
         {
             _initialized = true;
-            if (!string.IsNullOrEmpty(DownloadFolderPath))
-            {
-                WebView.CoreWebView2.Profile.DefaultDownloadFolderPath = DownloadFolderPath;
-            }
-            // 调用外部设置的 Action
-            OnWebViewInitializedAction?.Invoke();
+            ApplyInitializedSettings();
         }
         else
         {
             _ = e.InitializationException;
         }
+    }
+
+    private void ApplyInitializedSettings()
+    {
+        if (!string.IsNullOrEmpty(DownloadFolderPath))
+            WebView.CoreWebView2.Profile.DefaultDownloadFolderPath = DownloadFolderPath;
+        OnWebViewInitializedAction?.Invoke();
     }
 
     public static bool IsWebView2Available()
@@ -152,6 +159,36 @@ public class WebpagePanel : UserControl
 
         _webView.Source = uri;
         _currentUri = _webView.Source;
+    }
+
+    internal async Task<bool> NavigateToUriAsync(Uri uri)
+    {
+        if (_webView is null) return false;
+        try
+        {
+            _currentUri = uri;
+            await _webView.EnsureCoreWebView2Async();
+            if (_webView is null) return false;
+            ApplyInitializedSettings();
+            _webView.CoreWebView2.Navigate(uri.AbsoluteUri);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "WebView2 初始化失败");
+            if (_webView is not null) ShowFailure($"脚本仓库窗口初始化失败（0x{ex.HResult:X8}）。请关闭此窗口后重试。");
+            return false;
+        }
+    }
+
+    internal void ShowFailure(string text)
+    {
+        Content = new TextBlock
+        {
+            Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(28),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = System.Windows.Media.Brushes.White
+        };
     }
 
     public void NavigateToHtml(string htmlContentOrUrl)

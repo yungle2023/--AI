@@ -13,12 +13,18 @@ public class WebpageWindow : Window
 
     public WebView2 WebView => Panel!.WebView;
 
-    public WebpageWindow()
+    public WebpageWindow(string? profilePath = null)
     {
-        WebpagePanel wp = new();
+        WebpagePanel wp = new(profilePath);
 
         Content = wp;
         // Background = new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x20));
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        Panel?.Dispose();
+        base.OnClosed(e);
     }
 
     protected override void OnSourceInitialized(EventArgs e)

@@ -11,5 +11,7 @@ public partial class TaskSettingsPage : Page
     {
         DataContext = ViewModel = viewModel;
         InitializeComponent();
+        Loaded += (_, _) => ViewModel.AccountTasks.StartWatching();
+        Unloaded += (_, _) => ViewModel.AccountTasks.StopWatching();
     }
 }

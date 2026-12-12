@@ -28,10 +28,89 @@
       mc:Ignorable="d">
 
     <StackPanel Margin="{StaticResource PagePadding}">
-        <TextBlock Margin="0,0,0,12"
-                   FontSize="18"
-                   FontWeight="SemiBold"
-                   Text="{i18n:T 独立任务设置}" />
+        <DockPanel Margin="0,0,0,12">
+            <ui:Button DockPanel.Dock="Right" Content="{i18n:T 脚本仓库}"
+                       Icon="{ui:SymbolIcon Archive24}" Command="{Binding AccountTasks.OpenScriptRepositoryCommand}" />
+            <TextBlock FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" Text="{i18n:T 独立任务设置}" />
+        </DockPanel>
+        <StackPanel DataContext="{Binding AccountTasks}">
+            <StackPanel.Resources>
+                <BooleanToVisibilityConverter x:Key="AccountTaskVisibility" />
+            </StackPanel.Resources>
+            <ui:CardExpander Margin="0,0,0,12" IsExpanded="True" ContentPadding="0">
+                <ui:CardExpander.Icon><ui:SymbolIcon Symbol="Person24" /></ui:CardExpander.Icon>
+                <ui:CardExpander.Header>
+                    <StackPanel>
+                        <TextBlock Text="账号管理" />
+                        <TextBlock Text="{Binding AccountHint}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </ui:CardExpander.Header>
+                <StackPanel Margin="16,12">
+                    <DockPanel Margin="0,0,0,10">
+                        <ui:Button DockPanel.Dock="Right" Content="核验当前账号"
+                                   IsEnabled="{Binding CanVerify}" Command="{Binding VerifyAccountCommand}" />
+                        <TextBlock VerticalAlignment="Center" Text="当前账号" />
+                    </DockPanel>
+                    <Border Height="1" Margin="0,0,0,9" Background="{DynamicResource CardStrokeColorDefaultBrush}" />
+                    <WrapPanel>
+                        <TextBlock Text="账号切换" Width="145" MinHeight="34" Padding="0,7,0,0" />
+                        <ComboBox Width="148" Margin="0,0,8,0" ItemsSource="{Binding Accounts}" DisplayMemberPath="Label"
+                                  SelectedValuePath="Uid" SelectedValue="{Binding SwitchUid}" AutomationProperties.Name="目标账号" />
+                        <ui:Button Content="切换账号" IsEnabled="{Binding CanSwitch}" Command="{Binding SwitchAccountCommand}" />
+                    </WrapPanel>
+                </StackPanel>
+            </ui:CardExpander>
+            <ui:CardExpander Margin="0,0,0,12" IsExpanded="True" ContentPadding="0">
+                <ui:CardExpander.Icon><ui:SymbolIcon Symbol="Box24" /></ui:CardExpander.Icon>
+                <ui:CardExpander.Header>
+                    <StackPanel>
+                        <TextBlock Text="数据扫描" />
+                        <TextBlock Text="{Binding ScannerHint}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </ui:CardExpander.Header>
+                <StackPanel Margin="16,12">
+                    <WrapPanel>
+                        <TextBlock Text="背包扫描" Width="145" MinHeight="34" Padding="0,7,0,0" />
+                        <ui:Button Margin="0,0,8,4" Content="{i18n:T 脚本仓库}" Icon="{ui:SymbolIcon Archive24}"
+                                   Command="{Binding OpenScannerRepositoryCommand}" />
+                        <ui:Button Margin="0,0,8,4" Content="{i18n:T 打开目录}" IsEnabled="{Binding ScannerInstalled}"
+                                   Command="{Binding OpenScannerDirectoryCommand}" />
+                        <ComboBox Width="148" Margin="0,0,8,4" ItemsSource="{Binding ScanAccounts}" DisplayMemberPath="Label"
+                                  SelectedValuePath="Uid" SelectedValue="{Binding ScanUid}" AutomationProperties.Name="扫描账号" />
+                        <ui:Button Margin="0,0,0,4" Content="{Binding ScanLabel}"
+                                   IsEnabled="{Binding CanScan}" Command="{Binding ScanInventoryCommand}" />
+                    </WrapPanel>
+                    <TextBlock Text="{Binding SnapshotText}" Margin="0,4,0,0"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardExpander>
+            <ui:Card Margin="0,0,0,8" Padding="12">
+                <DockPanel>
+                    <ui:Button DockPanel.Dock="Right" Content="停止运行" Command="{Binding StopRunCommand}"
+                               Visibility="{Binding CanStop, Converter={StaticResource AccountTaskVisibility}}" Margin="8,0,0,0" />
+                    <StackPanel>
+                        <ui:TextBlock FontTypography="BodyStrong" Text="任务状态" />
+                        <TextBlock Text="{Binding RunSummary}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </DockPanel>
+            </ui:Card>
+            <Expander Header="最近运行" Margin="0,0,0,12">
+                <ItemsControl ItemsSource="{Binding RecentRuns}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="0,4,0,7">
+                                <TextBlock TextWrapping="Wrap">
+                                    <Run Text="{Binding TaskName, Mode=OneWay}" /><Run Text=" · " />
+                                    <Run Text="{Binding State, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding Time, Mode=OneWay}" />
+                                </TextBlock>
+                                <TextBlock Text="{Binding Message}" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Expander>
+        </StackPanel>
         <!--  ~1~  停止任务  @1@  -->
         <!-- <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon DismissCircle24}"> -->
         <!--     <ui:CardControl.Header> -->

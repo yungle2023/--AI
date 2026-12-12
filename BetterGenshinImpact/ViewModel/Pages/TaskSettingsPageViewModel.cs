@@ -22,7 +22,8 @@ using BetterGenshinImpact.GameTask.Model.GameUI;
 using BetterGenshinImpact.GameTask.UseRedeemCode;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Ui;
-using BetterGenshinImpact.Service.Interface;
+using BetterGenshinImpact.Service;
+using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.View.Pages;
 using BetterGenshinImpact.View.Windows;
 using BetterGenshinImpact.ViewModel.Pages.View;
@@ -267,11 +268,15 @@ public partial class TaskSettingsPageViewModel : ViewModel
     [ObservableProperty]
     private string _switchAutoRedeemCodeButtonText = "启动";
 
-    public TaskSettingsPageViewModel(IConfigService configService, INavigationService navigationService, TaskTriggerDispatcher taskTriggerDispatcher)
+    public IndependentAccountTasksViewModel AccountTasks { get; }
+
+    public TaskSettingsPageViewModel(ConfigService configService, INavigationService navigationService,
+        TaskTriggerDispatcher taskTriggerDispatcher, PlanService plans, AgentRunService runs)
     {
         Config = configService.Get();
         _navigationService = navigationService;
         _taskDispatcher = taskTriggerDispatcher;
+        AccountTasks = new(plans, runs, configService);
         NormalizeLeyLineOutcropType();
         _scanDropsAfterRewardEnabledUi = Config.AutoLeyLineOutcropConfig.ScanDropsAfterRewardEnabled;
 

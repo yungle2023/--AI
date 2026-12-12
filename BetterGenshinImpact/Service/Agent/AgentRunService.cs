@@ -192,6 +192,11 @@ public sealed partial class AgentRunService
         SubmitCore(null, null, null, revision, null, requestId, config,
             new AccountIdentityRequest(PlanService.Uid(uid), null, ScanInventory: true));
 
+    internal AgentSubmitRunOutcome SubmitSwitchAndInventoryScan(string uid, long revision, AllConfig config,
+        Func<SavedAccountTarget> captureTarget) =>
+        SubmitCore(null, null, null, revision, null, null, config,
+            new AccountIdentityRequest(PlanService.Uid(uid), captureTarget, ScanInventory: true));
+
     private AgentSubmitRunOutcome SubmitCore(RunnableTaskDefinition? definition, string? planId, Func<FrozenPlan>? freeze,
         long currentConfigRevision, long? expectedRevision, string? clientRequestId, AllConfig? frozenConfig,
         AccountIdentityRequest? identity = null, bool switchAccount = false, PlanBatchRequest? batch = null)
@@ -288,7 +293,8 @@ public sealed partial class AgentRunService
                 TemplateName = frozenPlan?.Plan.TemplateName,
                 Assets = frozenPlan?.Assets,
                 Steps = frozenPlan is null ? null : CreatePlanSteps(frozenPlan),
-                SwitchAccount = planId is null ? null : switchAccount,
+                SwitchAccount = identity is { ScanInventory: true, CaptureTarget: not null } ? true :
+                    planId is null ? null : switchAccount,
                 ContinueOnError = frozenBatch?.ContinueOnError,
                 Accounts = frozenBatch?.Plans.Select(item => new AgentAccountRunSnapshot(item.Plan.Uid, item.Plan.Day,
                     item.Plan.PlanRevision, item.Assets, CreatePlanSteps(item))).ToArray(),
@@ -519,6 +525,15 @@ public sealed partial class AgentRunService
                 {
                     var uid = handle.InitialSnapshot.Uid!;
                     var setup = handle.FrozenConfig ?? throw new AgentTaskFailureException("config_snapshot_missing", "缺少运行配置快照。");
+                    if (handle.SavedAccount is not null)
+                    {
+                        StoreInventoryStage(handle, "正在切换并核验目标账号。");
+                        var switched = await ExecuteAccountIdentityAsync(handle, setup).ConfigureAwait(false);
+                        if (uid != switched.ToString(CultureInfo.InvariantCulture))
+                            throw new AgentTaskFailureException("uid_mismatch", $"切换后 UID {switched} 与目标 {uid} 不一致。");
+                        handle.Cts.Token.ThrowIfCancellationRequested();
+                        StoreInventoryStage(handle, "账号已核验，正在扫描背包。");
+                    }
                     await _inventoryScanExecutor(uid, setup, handle.Cts.Token).ConfigureAwait(false);
                     observedUid = uid;
                     message = "背包扫描完成，库存已更新。";
@@ -733,6 +748,16 @@ public sealed partial class AgentRunService
         {
             try { runner?.End(); }
             catch (Exception ex) { Serilog.Log.Warning(ex, "账号切换结束时清理失败 {RunId}", handle.RunId); }
+        }
+    }
+
+    private void StoreInventoryStage(ActiveRunHandle handle, string message)
+    {
+        lock (_sync)
+        {
+            var current = _runsById[handle.RunId];
+            if (!handle.StopRequested)
+                StorePlanProgress(handle, current with { Message = message });
         }
     }
 
@@ -1344,7 +1369,8 @@ public sealed partial class AgentRunService
         bool ScanInventory = false)
     {
         public string TaskId => ScanInventory ? "scan_inventory" : CaptureTarget is null ? "verify_account" : "switch_account";
-        public string TaskName => ScanInventory ? "扫描背包" : CaptureTarget is null ? "核验当前账号" : $"切换至账号 {Uid}";
+        public string TaskName => ScanInventory ? CaptureTarget is null ? "扫描背包" : "切换后扫描" :
+            CaptureTarget is null ? "核验当前账号" : $"切换至账号 {Uid}";
     }
 
     private sealed record PlanBatchRequest(AgentPlanBatchEntry[] Entries, bool ContinueOnError, Func<FrozenPlanBatch> Freeze)

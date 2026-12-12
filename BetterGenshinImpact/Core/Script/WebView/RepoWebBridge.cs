@@ -252,8 +252,12 @@ public sealed class RepoWebBridge
         }
     }
 
-    private static string GetRepoJsonPath()
+    private static string GetRepoJsonPath() =>
+        FindRepoJsonPath() ?? throw new FileNotFoundException("repo.json 仓库索引文件不存在，请至少成功更新一次仓库！");
+
+    internal static string? FindRepoJsonPath()
     {
+        if (!Directory.Exists(ScriptRepoUpdater.CenterRepoPath)) return null;
         string updatedRepoJsonPath = ScriptRepoUpdater.RepoUpdatedJsonPath;
 
         if (File.Exists(updatedRepoJsonPath))
@@ -261,11 +265,9 @@ public sealed class RepoWebBridge
             return updatedRepoJsonPath;
         }
 
-        string? repoJson = Directory
-            .GetFiles(ScriptRepoUpdater.CenterRepoPath, "repo.json", SearchOption.AllDirectories)
+        return Directory
+            .EnumerateFiles(ScriptRepoUpdater.CenterRepoPath, "repo.json", SearchOption.AllDirectories)
             .FirstOrDefault();
-
-        return repoJson ?? throw new FileNotFoundException("repo.json 仓库索引文件不存在，请至少成功更新一次仓库！");
     }
 
     internal static void ProcessPathRecursively(JArray array, string[] pathParts, int currentIndex)

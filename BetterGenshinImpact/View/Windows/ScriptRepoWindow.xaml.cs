@@ -346,8 +346,8 @@ public partial class ScriptRepoWindow
         if (shouldContinue)
         {
             TaskContext.Instance().Config.ScriptConfig.ScriptRepoHintDotVisible = false;
-            ScriptRepoUpdater.Instance.OpenLocalRepoInWebView();
             Close();
+            await ScriptRepoUpdater.Instance.OpenRepositoryBrowserAsync();
         }
     }
 
