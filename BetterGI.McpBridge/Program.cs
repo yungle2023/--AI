@@ -43,7 +43,7 @@ internal static class Program
                 options.ServerInfo = new()
                 {
                     Name = BetterGiChannel.McpServerName,
-                    Version = "0.67.0"
+                    Version = typeof(Program).Assembly.GetName().Version!.ToString(3)
                 };
             })
             .WithStdioServerTransport()

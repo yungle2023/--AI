@@ -2,7 +2,8 @@
 
 	<PropertyGroup>
 		<AssemblyName>BetterGI.McpBridge</AssemblyName>
-		<Version>0.67.0</Version>
+		<Version>0.68.0</Version>
+		<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
 		<OutputType>Exe</OutputType>
 		<TargetFramework>net8.0</TargetFramework>
 		<RuntimeIdentifier>win-x64</RuntimeIdentifier>

@@ -53,7 +53,7 @@ internal sealed partial class AgentRequestHandler
         _isTaskBusy = isTaskBusy ?? (() => TaskControl.TaskSemaphore.CurrentCount == 0 || (runService?.HasActiveRun ?? false));
         _isAgentEnabled = isAgentEnabled ?? (() => true);
         _getInstallRoot = getInstallRoot ?? (() => Global.StartUpPath);
-        _getVersion = getVersion ?? (() => Global.Version ?? "0.67.0");
+        _getVersion = getVersion ?? (() => Global.Version ?? typeof(AgentRequestHandler).Assembly.GetName().Version!.ToString(3));
         _configService = configService;
         _dispatcher = dispatcher;
         _runService = runService;

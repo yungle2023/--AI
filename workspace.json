@@ -1,6 +1,6 @@
 {
   "id": "bettergi-modular",
-  "upstreamCommit": "e0ef0dd7153b89aaf4d8affa723b4976a258de29",
+  "upstreamCommit": "9bec4e1df2eab637ccb5f9808cc1900c9192d809",
   "direction": "BetterGI 随包 AI 接入与统一看板接管",
   "entry": "开始.md"
 }

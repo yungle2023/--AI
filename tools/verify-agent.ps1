@@ -93,11 +93,16 @@ try {
         }
     }
 
+    $appVersion = $installedOffline.instance.installedVersion
+    if (!$appVersion -or $installedOffline.serverInfo.version -ne $appVersion) {
+        throw "随包桥接版本 $($installedOffline.serverInfo.version) 与主程序版本 $appVersion 不一致"
+    }
     $bridgeSizeKb = [Math]::Round((Get-Item -LiteralPath $bridgeExe).Length / 1KB, 1)
     $summary = [ordered]@{
         bridgePath = $bridgeExe
         bridgeSizeKb = $bridgeSizeKb
         serverName = $installedOffline.serverInfo.name
+        serverVersion = $installedOffline.serverInfo.version
         registeredTools = $installedOffline.tools
         notInstalledCheck = $notInstalled.instance.state
         installedNotRunningCheck = [ordered]@{

@@ -9,9 +9,9 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $relativeIndex = 'Assets/Web/ScriptRepo/index.html'
 # This asset is assembled by the upstream release workflow, separately from NuGet.
-$assetVersion = '0.67.0'
-$indexHash = 'EE4B4DFC6C21B8F42BE91E7883FAC18DE21600C8ED3B89654AB20B86C5E488D5'
-$archiveHash = '7BBE9F9A108B46CB9AE2E9164D3FBBFE7F8655A9AB9C377A203064A45A822079'
+$assetVersion = '0.68.0'
+$indexHash = 'BBCC642216093FBE25DC3F29600D2C3AC89503758F1CB9CB88820F0EC6E01532'
+$archiveHash = 'A16F31991C4BDDB5A4AF299303C29D51A5250DFAF0B96D5B9D9198C799C190EF'
 $cacheFolder = Join-Path $root ".local/build-assets/script-repo-$assetVersion"
 $cachedIndex = Join-Path $cacheFolder 'index.html'
 

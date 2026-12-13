@@ -80,6 +80,11 @@ public sealed class ChildSessionService : IDisposable
 
     public bool WatchModeEnabled => _config.WatchModeEnabled;
 
+    /// <summary>
+    /// 是否已在 Windows 凭据管理器中保存桌面分身的登录密码。
+    /// </summary>
+    public bool HasSavedCredential { get; private set; }
+
     public WindowPositionConfig? NormalWindowPosition
     {
         get => _config.NormalWindowPosition;
@@ -93,20 +98,23 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 系统是否已安装并启用 RDP Wrapper。它与桌面分身功能不兼容，界面会在启动前据此提示用户。
+    /// 系统是否已安装并启用 RDP Wrapper，供用户主动诊断时查询，不参与启动流程。
     /// </summary>
     public bool IsRdpWrapperEnabled()
     {
-        return ChildSessionNativeMethods.IsRdpWrapperEnabled();
+        // 不能只匹配 rdpwrap.dll：SuperRDP 等改版用的是别的 DLL 名。
+        // 判定统一为「ServiceDll 不等于原生 termsrv.dll 就算被接管」。
+        return ChildSessionEnvironmentCheck.IsServiceDllHijacked(
+            ChildSessionEnvironmentCheck.ReadServiceDll());
     }
 
     /// <summary>
-    /// 最近一次启动前环境预检是否发现了可能影响桌面分身的环境设置。
+    /// 最近一次主动环境检查是否发现了可能影响桌面分身的环境设置。
     /// </summary>
     public bool HasEnvironmentIssue => _environmentIssues.Count > 0;
 
     /// <summary>
-    /// 最近一次启动前环境预检的结论文本，供界面提示与问题排查使用。
+    /// 最近一次主动环境检查的结论文本，供界面提示与问题排查使用。
     /// </summary>
     public string EnvironmentIssueSummary =>
         ChildSessionEnvironmentCheck.BuildSummary(_environmentIssues);
@@ -133,6 +141,7 @@ public sealed class ChildSessionService : IDisposable
         _config = configService.Get().ChildSessionConfig;
         SendSystemShortcutsToRemote = _config.SendSystemShortcutsToRemote;
         _logger = logger;
+        HasSavedCredential = TryReadSavedCredential() is not null;
         _statusTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(500)
@@ -143,13 +152,13 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 启动桌面分身：先做一次环境预检，确保 Child Sessions 已启用，然后建立 RDP 连接并等待登录完成。
+    /// 启动桌面分身：确保 Child Sessions 已启用，然后建立 RDP 连接并等待登录完成。
+    /// 启动过程不做环境检查，由用户主动打开诊断面板后再检查。
     /// 已经处于已连接状态时直接返回。
     /// </summary>
     public async Task StartAsync()
     {
         ThrowIfDisposed();
-        RefreshEnvironmentCheck();
         EnsureChildSessionsEnabled();
         RefreshState();
 
@@ -506,7 +515,63 @@ public sealed class ChildSessionService : IDisposable
         _desktopWindow.RdpHost.SetSmartSizing(_config.SmartSizingEnabled);
         _desktopWindow.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
         _desktopWindow.RdpHost.SetAudioMuted(AudioMuted);
+        _desktopWindow.RdpHost.SetCredential(TryReadSavedCredential());
         return _desktopWindow;
+    }
+
+    /// <summary>
+    /// 保存桌面分身登录凭据，下次建立 RDP 连接时自动使用。
+    /// </summary>
+    internal void SaveCredential(ChildSessionCredential credential)
+    {
+        ThrowIfDisposed();
+        ChildSessionCredentialStore.Save(credential);
+        HasSavedCredential = true;
+        _desktopWindow?.RdpHost.SetCredential(credential);
+        RefreshState("已保存桌面分身登录密码，下次连接时自动登录");
+    }
+
+    /// <summary>
+    /// 清除已保存的桌面分身登录凭据，恢复为 RDP 默认的登录方式。
+    /// </summary>
+    public void ClearSavedCredential()
+    {
+        ThrowIfDisposed();
+        ChildSessionCredentialStore.Delete();
+        HasSavedCredential = false;
+        _desktopWindow?.RdpHost.SetCredential(null);
+        RefreshState("已清除保存的桌面分身登录密码");
+    }
+
+    private ChildSessionCredential? TryReadSavedCredential()
+    {
+        try
+        {
+            return ChildSessionCredentialStore.TryRead();
+        }
+        catch (Win32Exception exception)
+        {
+            _logger.LogWarning(exception, "读取已保存的桌面分身登录密码失败，将使用默认登录方式");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 保存的凭据被拒绝时立即清除，避免后续重试反复用错误密码登录导致账户被锁定。
+    /// </summary>
+    private void DiscardRejectedCredential()
+    {
+        try
+        {
+            ChildSessionCredentialStore.Delete();
+        }
+        catch (Win32Exception exception)
+        {
+            _logger.LogWarning(exception, "清除无效的桌面分身登录密码失败");
+        }
+
+        HasSavedCredential = false;
+        _desktopWindow?.RdpHost.SetCredential(null);
     }
 
     private static void ShowDesktopWindow(Window window)
@@ -580,7 +645,7 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 收集 Windows 环境结论，供界面在启动前提示用户，也供失败诊断使用。
+    /// 用户主动请求检查时收集 Windows 环境结论，供问题诊断使用。
     /// 这些检查全部是只读的，不会修改系统设置。
     /// </summary>
     public void RefreshEnvironmentCheck()
@@ -591,9 +656,9 @@ public sealed class ChildSessionService : IDisposable
         foreach (var issue in _environmentIssues)
         {
             _logger.LogWarning(
-                "桌面分身环境预检：{IssueTitle}。{IssueMessage}",
+                "桌面分身环境检查：{IssueTitle}。{IssueSummary}",
                 issue.Title,
-                issue.Message);
+                issue.Summary);
         }
     }
 
@@ -615,6 +680,19 @@ public sealed class ChildSessionService : IDisposable
         ChildSessionConnectionFailedEventArgs e)
     {
         _lastConnectionFailure = e;
+
+        if (e.CredentialRejected)
+        {
+            DiscardRejectedCredential();
+            _pendingRdpSettingChanges = RdpSettingChange.None;
+            _rdpSettingsReconnectRetriesRemaining = 0;
+            CompleteConnectionFailure(new ChildSessionConnectionFailedEventArgs(
+                $"{e.Message}\n\n已保存的桌面分身登录密码未通过验证，已自动清除。"
+                + "请在「更多 → 保存登录密码…」中重新保存，或直接重新连接后手动输入密码。",
+                e.ErrorCode,
+                e.ExtendedErrorCode));
+            return;
+        }
 
         if (_pendingRdpSettingChanges != RdpSettingChange.None)
         {
@@ -877,7 +955,8 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
-    /// 连接失败后的补充诊断：报告是否存在桌面分身会话，并附上环境预检结论。
+    /// 连接失败后的补充诊断：报告是否存在桌面分身会话，并附上已有的主动检查结论。
+    /// 此处只读取缓存，不触发环境检查。
     /// RDP ActiveX 自身只回报「发生内部错误」和断开原因，单独看这些信息无法定位问题。
     /// </summary>
     private string BuildFailureDiagnosis()
