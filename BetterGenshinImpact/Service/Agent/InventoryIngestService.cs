@@ -8,7 +8,7 @@ namespace BetterGenshinImpact.Service.Agent;
 /// <summary>
 /// 将已落盘的 BackpackScanner 文本报告按<strong>当前最近一次 Agent 成功核验</strong>的 observedUid 写入库存快照。
 /// <para>
-/// runId 必须是「最近一次成功的 verify_account / switch_account」；其后若还有成功切号或更新的核验，旧 runId 会被拒绝。
+/// runId 必须是「最近一次成功的 verify_account / switch_account」；后续切号、批次或身份核验会使旧 runId 失效。
 /// Agent 无法观测游戏内手动切号；该限制会写在返回的 AttributionNote 中。
 /// </para>
 /// 不启动游戏、不调用扫描脚本；缺少核验 UID 或结果文件时拒绝，不猜测、不编造。
@@ -125,54 +125,16 @@ internal sealed class InventoryIngestService
 
     private InventoryIngestReport? EvaluateFreshness(AgentRunSnapshot candidate)
     {
-        var known = _listRuns()?.ToArray() ?? Array.Empty<AgentRunSnapshot>();
-        // 确保候选本身也在集合里（单测可能只塞字典）。
-        if (known.All(r => !string.Equals(r.RunId, candidate.RunId, StringComparison.Ordinal)))
-        {
-            known = known.Append(candidate).ToArray();
-        }
-
-        var succeededIdentity = known
-            .Where(IsSucceededIdentityBinding)
-            .OrderByDescending(BindingTime)
-            .ThenByDescending(r => r.RunId, StringComparer.Ordinal)
-            .ToArray();
-
-        if (succeededIdentity.Length == 0)
-            return Fail("uid_not_verified", "没有可用的成功验号/切号记录。");
-
-        var latest = succeededIdentity[0];
-        if (!string.Equals(latest.RunId, candidate.RunId, StringComparison.Ordinal))
-        {
+        var latest = AccountIdentityState.Latest(_listRuns().Append(candidate));
+        if (latest?.RunId != candidate.RunId)
             return Fail("stale_uid_verification",
-                $"runId {candidate.RunId} 不是最近一次成功核验。最近一次为 {latest.RunId}" +
-                $"（taskId={latest.TaskId}, observedUid={latest.ObservedUid}）。" +
-                "核验之后可能已切号或 UID 已更新，拒绝用旧 UID 归档扫描结果。请先 verify_account/switch_account，再用其 runId。");
-        }
-
-        // 显式：最近一次之后不应再有成功切号（在「最近一次」定义下已不可能；保留给不同 UID 的边界说明）。
-        var laterSwitch = known.FirstOrDefault(r =>
-            string.Equals(r.TaskId, "switch_account", StringComparison.Ordinal) &&
-            string.Equals(r.State, AgentRunStates.Succeeded, StringComparison.Ordinal) &&
-            !string.IsNullOrWhiteSpace(r.ObservedUid) &&
-            BindingTime(r) > BindingTime(candidate));
-        if (laterSwitch is not null)
-        {
-            return Fail("stale_uid_verification",
-                $"核验 {candidate.RunId} 之后存在成功切号 {laterSwitch.RunId}（observedUid={laterSwitch.ObservedUid}），拒绝入库。");
-        }
-
+                $"核验后已有账号操作 {latest?.RunId}，请重新核验当前账号并扫描后再导入。");
         return null;
     }
 
     internal static bool IsIdentityBindingRun(AgentRunSnapshot run) =>
         string.Equals(run.TaskId, "verify_account", StringComparison.Ordinal) ||
         string.Equals(run.TaskId, "switch_account", StringComparison.Ordinal);
-
-    private static bool IsSucceededIdentityBinding(AgentRunSnapshot run) =>
-        IsIdentityBindingRun(run) &&
-        string.Equals(run.State, AgentRunStates.Succeeded, StringComparison.Ordinal) &&
-        !string.IsNullOrWhiteSpace(run.ObservedUid);
 
     private static DateTimeOffset BindingTime(AgentRunSnapshot run) =>
         run.EndedAt ?? run.CreatedAt;

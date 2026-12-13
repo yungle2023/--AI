@@ -152,7 +152,7 @@ public sealed partial class BridgeMcpTools
         return SendPlanAsync(AgentOperations.SaveGoals, payload, ct);
     }
     [McpServerTool(Name = "ingest_inventory_snapshot")]
-    [Description("把本机已落盘的 BackpackScanner「扫描结果.txt」按 Agent 最近一次成功验号/切号的 observedUid 写入库存快照。runId 必须是最近一次成功的 verify_account 或 switch_account；其后若有更新的成功核验/切号会拒绝。accountName 仅为脚本账户名称（定位 record），绝不是 UID。无法检测游戏内手动切号。无结果文件则拒绝，不启动游戏、不编造。残缺不覆盖有效快照。")]
+    [Description("把本机已落盘的 BackpackScanner「扫描结果.txt」按 Agent 最近一次成功验号/切号的 observedUid 写入库存快照。runId 必须是最近一次成功的 verify_account 或 switch_account；后续验号、切号、独立扫描、切号或已验号的计划、批次都会使旧核验失效。accountName 仅为脚本账户名称（定位 record），绝不是 UID。无法检测游戏内手动切号。无结果文件则拒绝，不启动游戏、不编造。残缺不覆盖有效快照。")]
     public Task<string> IngestInventorySnapshotAsync(
         [Description("最近一次成功的 verify_account 或 switch_account 的 runId。")] string runId,
         [Description("BackpackScanner 设置中的账户名称，默认「默认账户」，只用于 record/<账户名>/ 路径。")] string? accountName = null,

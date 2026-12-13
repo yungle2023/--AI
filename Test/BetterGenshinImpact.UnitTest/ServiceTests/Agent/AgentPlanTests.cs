@@ -43,7 +43,7 @@ public sealed class AgentPlanTests : IDisposable
             [new CharacterGoal("one", "角色", null, false, [group])]);
         new InventoryStore(_plans.UserRoot).Save(new InventorySnapshot
         {
-            Uid = Uid, Integrity = InventoryReportIntegrity.Usable,
+            Uid = Uid, ScannedAt = "2026-12-12 08:00:00", Integrity = InventoryReportIntegrity.Usable,
             Items = [new("摩拉", InventoryItemState.Confirmed, 100, null),
                 new("祝圣精华", InventoryItemState.Confirmed, 4, null),
                 new("祝圣油膏", InventoryItemState.ConfirmedAbsent, 0, null)]
@@ -166,7 +166,7 @@ public sealed class AgentPlanTests : IDisposable
                 [weapon with { Groups = groups, NeedsMaterialReview = false }]);
             new InventoryStore(reopened.UserRoot).Save(new InventorySnapshot
             {
-                Uid = second, Integrity = InventoryReportIntegrity.Usable,
+                Uid = second, ScannedAt = "2026-12-12 08:00:00", Integrity = InventoryReportIntegrity.Usable,
                 Items = [new("精锻用魔矿", InventoryItemState.Confirmed, 7, null)]
             });
             board.EditGoalCommand.Execute(weaponRow);
@@ -1177,8 +1177,8 @@ public sealed class AgentPlanTests : IDisposable
         var first = new Core.Config.OneDragonFlowConfig { LeyLineRunCount = 5 };
         var second = new Core.Config.OneDragonFlowConfig { LeyLineRunCount = 0 };
 
-        var firstConfig = AgentRunService.BuildPlanLeyLineConfig(first, baseline);
-        var secondConfig = AgentRunService.BuildPlanLeyLineConfig(second, baseline);
+        var firstConfig = AgentRunService.BuildPlanLeyLineConfig(first, baseline, DayOfWeek.Monday);
+        var secondConfig = AgentRunService.BuildPlanLeyLineConfig(second, baseline, DayOfWeek.Monday);
 
         Assert.Equal(5, firstConfig.Count);
         Assert.Equal(2, baseline.Count);
@@ -1235,7 +1235,9 @@ public sealed class AgentPlanTests : IDisposable
             });
 
         var currentOnly = _plans.Submit(runs, Uid, Today, 1, "current", new(), 1);
-        Assert.Equal("succeeded", (await WaitForPlanEnd(runs, currentOnly)).State);
+        var verified = await WaitForPlanEnd(runs, currentOnly);
+        Assert.Equal("succeeded", verified.State);
+        Assert.Equal(Uid, verified.ObservedUid);
         Assert.Equal(0, switchCount);
 
         var switched = _plans.Submit(runs, Uid, Today, 1, "switch", new(), 1, switchAccount: true);
@@ -1289,6 +1291,7 @@ public sealed class AgentPlanTests : IDisposable
         Assert.Equal(laterState == "not_run" ? ["online"] : new[] { "online", "later" }, executed);
         Assert.Equal(laterState, runs.ListRuns($"{otherUid}/{Today}", 1).Single().State);
         Assert.Equal(result.RunId, _plans.SubmitBatch(runs, entries, continueOnError, "batch", new(), 1).Snapshot!.RunId);
+        Assert.Equal(failFirst ? null : otherUid, AccountIdentityState.VerifiedUid(result));
         Assert.Equal("client_request_id_conflict",
             _plans.SubmitBatch(runs, entries, !continueOnError, "batch", new(), 1).ErrorCode);
     }
@@ -1324,6 +1327,37 @@ public sealed class AgentPlanTests : IDisposable
         Assert.Equal(["succeeded", "cancelled"], result.Accounts!.Select(item => item.State));
         Assert.Equal("not_run", Assert.Single(result.Accounts![1].Steps).State);
         Assert.Equal(["online"], executed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ServerResetStopsBeforeNextStepOrNextAccount(bool batch)
+    {
+        const string other = "123456789";
+        _clock.Now = new DateTimeOffset(2026, 12, 6, 3, 59, 0, TimeSpan.FromHours(8));
+        _plans.Register(Uid, savedAccountText: "T***1");
+        _plans.Register(other, savedAccountText: "T***2");
+        _plans.Save(Uid, Today, 0, batch ? [Mail("first")] : [Mail("first"), Mail("second")], "user");
+        _plans.Save(other, Today, 0, [Mail("other")], "user");
+        using var semaphore = new SemaphoreSlim(1);
+        var seen = new List<string>();
+        var runs = new AgentRunService(getInstallRoot: () => _root, taskSemaphore: semaphore,
+            executor: (_, _) => Task.CompletedTask, uidVerifier: new TestVerifier(),
+            planStepExecutor: (step, _) =>
+            {
+                seen.Add(step.StepId);
+                _clock.Now = _clock.Now.AddMinutes(2);
+                return Task.CompletedTask;
+            },
+            accountExecutor: (_, target, _) => Task.FromResult(int.Parse(target?.Uid ?? Uid)));
+        var submitted = batch
+            ? _plans.SubmitBatch(runs, [new(other, Today, 1), new(Uid, Today, 1)], true, null, new(), 1)
+            : _plans.Submit(runs, Uid, Today, 1, null, new(), 1);
+        var result = await WaitForPlanEnd(runs, submitted);
+        Assert.Equal("game_day_changed", result.ErrorCode);
+        Assert.Equal(["first"], seen);
+        Assert.Equal("not_run", batch ? result.Accounts![0].State : result.Steps![1].State);
     }
 
     private static async Task<AgentRunSnapshot> WaitForPlanEnd(AgentRunService runs, AgentSubmitRunOutcome outcome)

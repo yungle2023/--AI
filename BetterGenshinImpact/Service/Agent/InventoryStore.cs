@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Collections.Generic;
 using System.Threading;
 using BetterGenshinImpact.Core.Config;
 using Newtonsoft.Json;
@@ -18,6 +20,8 @@ internal sealed class InventoryStore
 {
     private static readonly object Gate = new();
 
+    private static long _revision;
+    internal static long Revision => Interlocked.Read(ref _revision);
     private readonly string _userRoot;
 
     internal InventoryStore() : this(Global.Absolute("User"))
@@ -57,45 +61,55 @@ internal sealed class InventoryStore
                 return new InventorySaveResult(false, attempt, File.Exists(path) ? path : null);
             }
 
-            var current = File.Exists(path) ? ReadFile(path, uid) : null;
+            // 损坏的当前文件可修复，不能把它轮转成上一份有效库存。
+            var current = Load(uid);
             if (current is not null && string.CompareOrdinal(snapshot.ScannedAt, current.ScannedAt) < 0)
                 throw new PlanException("stale_inventory_report", "此报告早于当前库存快照。");
             if (current?.SourceHash is { } hash && hash == snapshot.SourceHash)
                 return new InventorySaveResult(false, null, path);
             AgentRunService.WriteJsonAtomically(path, document, ct,
                 current is null ? null : PreviousSnapshotPath(uid));
+            Interlocked.Increment(ref _revision);
             return new InventorySaveResult(true, null, path);
         }
     }
 
     /// <summary>读取当前有效快照；残缺 attempt 不会出现在这里。</summary>
-    internal InventorySnapshot? Load(string uid)
+    internal InventorySnapshot? Load(string uid) => ReadOptional(SnapshotPath(uid), uid, "当前库存");
+
+    internal InventorySnapshot? LoadPrevious(string uid) => ReadOptional(PreviousSnapshotPath(uid), uid, "上一份库存");
+
+    internal InventorySnapshot? LoadAttempt(string uid) => ReadOptional(AttemptSnapshotPath(uid), uid, "最近尝试", attempt: true);
+
+    internal (InventorySnapshot? Current, InventorySnapshot? Previous, InventorySnapshot? Attempt, string[] Warnings)
+        LoadSet(string uid)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(uid);
-        var path = SnapshotPath(uid);
-        if (!File.Exists(path)) return null;
-        return ReadFile(path, uid);
+        lock (Gate)
+        {
+            var warnings = new List<string>();
+            return (ReadOptional(SnapshotPath(uid), uid, "当前库存", warnings),
+                ReadOptional(PreviousSnapshotPath(uid), uid, "上一份库存", warnings),
+                ReadOptional(AttemptSnapshotPath(uid), uid, "最近尝试", warnings, attempt: true), warnings.ToArray());
+        }
     }
 
-    internal InventorySnapshot? LoadPrevious(string uid)
+    private static InventorySnapshot? ReadOptional(string path, string uid, string label,
+        List<string>? warnings = null, bool attempt = false)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(uid);
-        var path = PreviousSnapshotPath(uid);
         if (!File.Exists(path)) return null;
-        return ReadFile(path, uid);
-    }
-
-    internal InventorySnapshot? LoadAttempt(string uid)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(uid);
-        var path = AttemptSnapshotPath(uid);
-        if (!File.Exists(path)) return null;
-        return ReadFile(path, uid);
-    }
-
-    internal (InventorySnapshot? Current, InventorySnapshot? Previous, InventorySnapshot? Attempt) LoadSet(string uid)
-    {
-        lock (Gate) return (Load(uid), LoadPrevious(uid), LoadAttempt(uid));
+        try
+        {
+            var result = ReadFile(path, uid);
+            if (!attempt && !result.IsAcceptableAsCurrent)
+                throw new InvalidDataException("库存未通过完整性校验。");
+            return result;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException ||
+            (warnings is not null && ex is (IOException or UnauthorizedAccessException)))
+        {
+            warnings?.Add($"{label}无法读取或不完整，已忽略。");
+            return null;
+        }
     }
 
     private static InventorySnapshot ReadFile(string path, string uid)
@@ -105,6 +119,10 @@ internal sealed class InventoryStore
             ?? throw new InvalidDataException($"无法解析库存快照：{path}");
         if (!string.Equals(document.Uid, uid, StringComparison.Ordinal))
             throw new InvalidDataException("库存快照 UID 与所属目录不一致。");
+        if (document.SchemaVersion != 1 || document.Problems is null || document.TabStatus is null ||
+            document.TabKindCounts is null || document.TabKindCounts.Values.Any(v => v is null) ||
+            document.Items is null || document.Items.Any(i => i is null || string.IsNullOrWhiteSpace(i.Name)))
+            throw new InvalidDataException("库存快照结构无效。");
         return document.ToSnapshot();
     }
 }

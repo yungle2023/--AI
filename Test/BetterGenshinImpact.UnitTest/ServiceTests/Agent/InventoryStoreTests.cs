@@ -125,6 +125,71 @@ public sealed class InventoryStoreTests : IDisposable
         Assert.Null(snapshot.Find("地脉的旧枝")!.Count);
     }
 
+    [Theory]
+    [InlineData("  黑铜号角")]
+    [InlineData("【抽卡资源&摩拉】")]
+    public void TruncatedReportOnlyUpdatesAttempt(string cut)
+    {
+        const string uid = "111111111";
+        var text = ReadFixture("backpack-scanner-scan-result-sample.txt");
+        var ingestor = new InventorySnapshotIngestor(_store);
+        Assert.True(ingestor.IngestReportText(uid, text, sourceHash: "full").CurrentReplaced);
+        var shorter = text[..text.IndexOf(cut, StringComparison.Ordinal)].Replace("16:54:12", "16:55:12");
+        Assert.False(ingestor.IngestReportText(uid, shorter, sourceHash: "cut").CurrentReplaced);
+        Assert.Equal("full", _store.Load(uid)!.SourceHash);
+        Assert.Equal("cut", _store.LoadAttempt(uid)!.SourceHash);
+        Assert.Null(_store.LoadPrevious(uid));
+    }
+
+    [Theory]
+    [InlineData("  摩拉 ×45", true)]
+    [InlineData("  摩拉 ×45\n  原石 ×0", true)]
+    [InlineData("  摩拉 ×45\n  摩拉 ×0", false)]
+    [InlineData("  摩拉 ×45\n  原石 ×oops", false)]
+    [InlineData("  摩拉 ×0", false)]
+    public void SparseTabValidatesReportedKindsAndRows(string rows, bool acceptable)
+    {
+        var text = $"背包扫描结果\n时间：2026-12-11 16:54:12  耗时：1s\n统计：\n  抽卡资源&摩拉  1 种\n【抽卡资源&摩拉】1/6 种\n{rows}";
+        Assert.Equal(acceptable, BackpackScannerReportParser.Parse(text, "111111111").IsAcceptableAsCurrent);
+    }
+
+    [Fact]
+    public void BrokenSidecarsDoNotBlockCurrent()
+    {
+        const string uid = "111111111";
+        var text = ReadFixture("backpack-scanner-scan-result-sample.txt");
+        new InventorySnapshotIngestor(_store).IngestReportText(uid, text);
+        File.WriteAllText(_store.AttemptSnapshotPath(uid), "{");
+        File.WriteAllText(_store.PreviousSnapshotPath(uid), """{"uid":"222222222"}""");
+        var report = new InventoryQueryService(_store).Get(uid);
+        Assert.True(report.Found);
+        Assert.False(report.HasPrevious);
+        Assert.False(report.HasAttempt);
+        Assert.Equal(2, report.StorageWarnings.Length);
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("""{"uid":"111111111","integrity":"incomplete","scannedAt":"2026-12-11 16:54:12","items":[{"name":"X","count":90,"state":"confirmed"}]}""")]
+    [InlineData("""{"uid":"111111111","integrity":"usable","scannedAt":"bad","items":[{"name":"X","count":90,"state":"confirmed"}]}""")]
+    [InlineData("""{"uid":"111111111","integrity":"usable","scannedAt":"2026-12-11 16:54:12","items":[null]}""")]
+    public void InvalidSnapshotProducesUnknownAndCanBeRepaired(string corrupt)
+    {
+        const string uid = "111111111";
+        Directory.CreateDirectory(_store.DirectoryFor(uid));
+        File.WriteAllText(_store.SnapshotPath(uid), corrupt);
+        var goals = new GoalService(_root);
+        goals.Save(uid, 0, [new("X", 100)], []);
+        Assert.Null(goals.Get(uid).ReserveBalances.Single().Missing);
+        var report = new InventoryQueryService(_store).Get(uid);
+        Assert.False(report.Found);
+        Assert.Single(report.StorageWarnings);
+        var text = ReadFixture("backpack-scanner-scan-result-sample.txt");
+        Assert.True(new InventorySnapshotIngestor(_store).IngestReportText(uid, text).CurrentReplaced);
+        Assert.NotNull(_store.Load(uid));
+        Assert.Null(_store.LoadPrevious(uid));
+    }
+
     [Fact]
     public void Store_RoundTrip_AndKeepsPreviousWhenValidOverwrite()
     {

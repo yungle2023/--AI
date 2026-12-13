@@ -37,7 +37,7 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 
 原神官服 Windows 客户端已运行时，可提交 `verify_account(uid?)` 读取或核验当前 UID。玩家要求切号时，确认目标账号已在看板登记游戏保存登录列表的显示文字，再提交 `switch_account(uid)`。
 
-库存优先读取 `get_inventory_snapshot(uid, names?, tabs?)`，只查询本轮所需材料。库存待核验且玩家要求刷新时，可用 `scan_inventory(uid, clientRequestId?)` 扫描已登录的指定账号，经前后验号自动归档。用 `get_run` 核对完成后再读库存，用 `stop_run` 按运行号取消。看板扫描和含 BackpackScanner 的计划也可自动归档。手动导入时，先完成成功的 `verify_account` 或 `switch_account`，随后扫描，再使用该 runId 调 `ingest_inventory_snapshot`。`accountName` 只定位脚本报告目录。手动导入依赖玩家保持当前账号，旧报告会被拒绝。没有有效快照时，使用 `attempt` 与 `previous` 仅供说明。
+库存优先读取 `get_inventory_snapshot(uid, names?, tabs?)`，只查询本轮所需材料。库存待核验且玩家要求刷新时，可用 `scan_inventory(uid, clientRequestId?)` 扫描已登录的指定账号，经前后验号自动归档。用 `get_run` 核对完成后再读库存，用 `stop_run` 按运行号取消。看板扫描和含 BackpackScanner 的计划也可自动归档。手动导入时，先完成成功的 `verify_account` 或 `switch_account`，随后扫描，再使用该 runId 调 `ingest_inventory_snapshot`。`accountName` 只定位脚本报告目录。手动导入依赖玩家保持当前账号，旧报告会被拒绝。若出现 `stale_uid_verification`，应重新验号并生成新报告。遇到 `storageWarnings` 时说明受影响的文件。没有有效快照时，使用 `attempt` 与 `previous` 仅供说明。
 
 养成目标先使用 `get_goals(uid)` 读取 `goalRevision`、`characters` 中的 `trainingTarget` 和 `weapons` 中的 `targetLevel`。`needsMaterialReview=true` 表示材料需重新核算。确认当前练度，再按目标和可信资料展开配方，`required` 传还需消耗的总量，长期储备的 `target` 传期望的保有量。按 UID 统筹角色、武器和储备的共享用量。用 `save_goals` 带 `expectedGoalRevision` 保存，保留玩家设定的等级，在更新 `groups` 后将 `needsMaterialReview` 设为 `false`。更新武器时提交完整 `weapons` 清单，只更新其他目标时可省略 `weapons`。版本冲突后重新读取再合并。可把合成估算写进 `note`，并将所用库存扫描时间写入 `noteScannedAt`。
 
@@ -49,7 +49,7 @@ description: 通过随包交付的本机 MCP 桥接查询和操作正在运行�
 
 1. 用 `list_plan_templates` 查询已登记 UID、模板与本体入口目录。手工编排使用目录中的 `driverType` 和 `entryRef`。无模板计划下新增的内置步骤会自动初始化看板默认任务设置；若包含 `auto_domain` 或 `auto_boss` 步骤，提交前应确认玩家已在看板或关联配置中选定具体秘境或首领名称。
 2. 用 `get_plan` 读取计划、`planRevision` 和步骤参数。用 `import_plan` 单向导入模板，或用 `save_plan` 保存整份有序列表。首次保存带 `expectedPlanRevision=0`，后续带读回的修订号，并保留已有步骤 ID。入口具有 `parameterSchema` 时，可在对应步骤的 `parameters` 中只填要修改的字段。收到 `plan_revision_conflict` 后重新读取并核对，再修改。
-3. 用 `preflight_plan` 检查安排、资产和权限。提前编排可传 `usePlanDay=true`，用 `schedulePassed` 核对所查日期的排期，用 `canSubmitToday` 确认今日静态提交条件。失败时按 `issues` 的步骤、字段或资产指出需要修正的位置。窗口不可用时仍可完成离线检查。按玩家要求用 `submit_plan` 提交指定版本，然后用 `get_run` 和 `stop_run` 按运行号查询或停止。换会话后用 `list_runs(planId)` 找回记录。
+3. 用 `preflight_plan` 检查安排、资产和权限。提前编排可传 `usePlanDay=true`，用 `schedulePassed` 核对所查日期的排期，用 `canSubmitToday` 确认今日静态提交条件。失败时按 `issues` 的步骤、字段或资产指出需要修正的位置。窗口不可用时仍可完成离线检查。按玩家要求用 `submit_plan` 提交指定版本，然后用 `get_run` 和 `stop_run` 按运行号查询或停止。换会话后用 `list_runs(planId)` 找回记录。遇到 `game_day_changed` 时先核对已完成的账号和步骤，按新游戏日重新预检，避免重复执行。
 4. 检查每一步的状态和详情。当详情写着「领取结果未核验」时，报告流程完成，保留游戏内收益待核对。启动受游戏主界面连续两帧 UID 核验约束。预检可离线完成。
 
 ## 用本机资产创建配置组

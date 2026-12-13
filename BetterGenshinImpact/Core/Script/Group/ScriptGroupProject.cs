@@ -193,8 +193,14 @@ public partial class ScriptGroupProject : ObservableObject
         return string.Join("|", Project.Manifest.HttpAllowedUrls);
     }
 
-    public async Task Run(bool requireCompletion = false, CancellationToken ct = default, string? accountUid = null)
+    public Task Run(bool requireCompletion = false, CancellationToken ct = default, string? accountUid = null) =>
+        RunCoreAsync(requireCompletion, ct, accountUid);
+
+    internal async Task RunCoreAsync(bool requireCompletion, CancellationToken ct, string? accountUid,
+        Func<Func<CancellationToken, Task>, CancellationToken, Task>? runAndVerify = null,
+        Action<ExecutionRecord>? saveRecord = null)
     {
+        saveRecord ??= ExecutionRecordStorage.SaveExecutionRecord;
         var runToken = requireCompletion || ct.CanBeCanceled ? ct : CancellationContext.Instance.Cts.Token;
         //执行记录
         ExecutionRecord executionRecord = new ExecutionRecord()
@@ -210,7 +216,7 @@ public partial class ScriptGroupProject : ObservableObject
             ProjectName = Name,
             Type = Type
         };
-        ExecutionRecordStorage.SaveExecutionRecord(executionRecord);
+        saveRecord(executionRecord);
         if (Type == "Javascript")
         {
             if (Project == null)
@@ -223,7 +229,10 @@ public partial class ScriptGroupProject : ObservableObject
             CleanInvalidSettingsValues();
 
             var pathingPartyConfig = GroupInfo?.Config.PathingConfig;
-            await Project.ExecuteAsync(JsScriptSettingsObject, pathingPartyConfig, runToken);
+            Task Execute(CancellationToken token) => Project.ExecuteAsync(JsScriptSettingsObject, pathingPartyConfig, token);
+            // 受管项目的后置核验和归档也属于本次执行，均完成后才能记录成功并参与完成跳过。
+            if (runAndVerify is null) await Execute(runToken);
+            else await runAndVerify(Execute, runToken);
         }
         else if (Type == "KeyMouse")
         {
@@ -326,7 +335,7 @@ public partial class ScriptGroupProject : ObservableObject
                 ? ServerTimeHelper.GetServerTimeNow()
                 : DateTimeOffset.Now;
         executionRecord.EndTime = DateTime.Now;
-        ExecutionRecordStorage.SaveExecutionRecord(executionRecord);
+        saveRecord(executionRecord);
         if (requireCompletion && executionRecord.IsSuccessful != true) throw new InvalidOperationException("地图追踪项目未完成。");
     }
 

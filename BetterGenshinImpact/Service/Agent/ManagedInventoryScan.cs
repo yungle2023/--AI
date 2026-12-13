@@ -26,6 +26,7 @@ internal sealed class ManagedInventoryScan(
         if (settings is not null && settings.TryGetValue("account", out var account) && account is not null)
             accountName = Convert.ToString(account, System.Globalization.CultureInfo.InvariantCulture);
         var path = BackpackScannerReportPaths.ResolveResultPath(scriptRoot, accountName);
+        var version = project.Project?.Manifest.Version;
         var baseline = InventoryReportFile.Read(path);
 
         await execute(ct);
@@ -38,8 +39,11 @@ internal sealed class ManagedInventoryScan(
         try
         {
             InventorySaveResult Save() => ingestor.IngestVerifiedReport(uid, report, verifiedAt, ct,
-                hasNewReportContent: report.Hash != baseline?.Hash).Save;
-            return commit is null ? Save() : commit(Save, ct);
+                hasNewReportContent: report.Hash != baseline?.Hash, sourceVersion: version).Save;
+            var result = commit is null ? Save() : commit(Save, ct);
+            if (result.AttemptPath is not null || result.CurrentPath is null)
+                throw new AgentTaskFailureException("inventory_incomplete", "本次库存报告不完整，已保留为最近尝试。");
+            return result;
         }
         catch (PlanException ex)
         {

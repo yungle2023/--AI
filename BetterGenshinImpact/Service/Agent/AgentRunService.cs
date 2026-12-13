@@ -150,6 +150,8 @@ public sealed partial class AgentRunService
         _hostProcessId = hostProcessId ?? Environment.ProcessId;
     }
 
+    internal bool IsTaskBusy => HasActiveRun || _taskSemaphore.CurrentCount == 0;
+
     public bool HasActiveRun
     {
         get

@@ -115,6 +115,7 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - `preflight_plan` 使用当前服务器时区的 04:00 游戏日边界，返回 `gameDay` 与实际校验星期排期的 `scheduleDay`。默认校验当前游戏日，提前编排时可传 `usePlanDay=true` 检查所选计划日。看板预检默认检查所选计划日，同时显示今日输入能否提交。检查范围为执行起点及其后已启用的步骤。
 - 预检核对生效的秘境、首领、队伍匹配表达式、TXT 或 JSON 战斗策略，以及配置组引用。它检查 JS 清单声明、版本要求、入口和图片文件头，也读取路线控制文件合并后的点位及键鼠事件。地脉花当天未安排和首领累计次数已达上限时会提示运行跳过。在游戏内确认队伍是否匹配，仍依赖执行时的识别。
 - `issues[]` 含 `severity`、`code`、`message`，有对应输入时还含 `stepId`、`displayName`、`parameter` 或 `assetRef`。静态错误返回 `plan_preflight_failed`，提交单计划及批次前会重新校验。出现无法加载的模板、配置组或主入口时，保留原有错误码及可用的步骤和路径信息。
+- 提交时固定本次校验的游戏日和星期排期。在切号前、进入下一账号或启动下一步骤前发现游戏日变化时，终止剩余安排并返回 `game_day_changed`，即使批次设置了继续执行也会停止。已开始的步骤不强制中断。核对已完成的步骤后重新预检和提交剩余任务。
 - `schedulePassed` 表示 `scheduleDay` 的静态检查是否通过。`canSubmitToday` 表示当前游戏日是否通过静态检查且外部启动已获授权。`canSubmit` 沿用两项均通过的口径。使用 `usePlanDay=true` 时，`success` 和 `issues` 反映所查排期，今日可提交状态以 `canSubmitToday` 为准。
 - 窗口可用时 `window` 返回客户区尺寸和 `dpiScale`，最小化、分辨率异常等状态会给出提示。游戏关闭时窗口状态为 `not_available`，仍可检查静态输入。实际运行会再次核验游戏窗口与账号。
 - 含战斗点位的路线会核对配置组生效的战斗策略。按游戏内队伍匹配时，`route_strategy_dynamic` 表示需在运行时确认。地脉花旧版花种会转换为当前名称，无法识别的生效花种会阻止提交。
@@ -147,7 +148,8 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - `get_inventory_snapshot(uid, names?, tabs?)` 读取当前有效快照，可按材料名和页签筛选。明确请求的材料没有可靠数量时返回 `unknown`，包括稀疏页签未输出的材料。响应同时提供上一份有效快照和最近一次残缺尝试（如有）。文本报告的页签种类计数只用于展示。
 - `scan_inventory(uid, clientRequestId?)` 与看板「扫描背包」共用独立扫描入口。启动前请打开游戏并登录指定 UID。返回 `runId` 后使用 `get_run` 查看终态，使用 `stop_run` 取消，重试时可复用 `clientRequestId`。
 - 独立扫描、账号计划及批次中的 BackpackScanner 使用受管归档。每次扫描前后均恢复主界面并复核 UID，按本次脚本项目的实际账户设置定位报告。报告在本轮刷新且时间吻合后才归档。内容哈希变化时仅对文件写入时间允许 100 毫秒偏差，报告内的扫描开始时间仍须与验号吻合。取消或没有新报告时，当前快照和最近一次尝试均保留。新报告残缺时只写入最近一次尝试。需在本机安装 BackpackScanner，安装包由玩家通过脚本仓库获取。
-- `ingest_inventory_snapshot(runId, accountName?, reportPath?)` 允许手动导入本机报告。先运行 `verify_account` 或 `switch_account`，再扫描。接口仅接受最近一次成功的身份核验，检查报告时间和文件写入时间。导入报告的账号归属依赖这次核验与实际手动操作，受管扫描提供扫描前后核验。
+- `ingest_inventory_snapshot(runId, accountName?, reportPath?)` 允许手动导入本机报告。先运行 `verify_account` 或 `switch_account`，再扫描。接口仅接受最近一次成功的独立身份核验，检查报告时间和文件写入时间。后续验号、切号、独立扫描、带切号或已验号的计划、批次会使旧核验失效，即使操作失败或取消也不回退。收到 `stale_uid_verification` 后请重新验号并生成新报告。导入报告的账号归属依赖这次核验与实际手动操作，受管扫描提供扫描前后核验。
+- 受管扫描按实际执行的清单记录脚本版本，无法确定版本（含手动导入）时用 `unknown`。校验统计、页签、物品唯一性和明细完整性，允许稀疏页签。脚本执行、归属复核和有效归档均成功后才登记完成。当前库存无效时按待核验处理，上一份库存或最近尝试损坏时仍返回正常当前库存，`storageWarnings` 单独说明读取异常。
 - `get_goals(uid)` 返回 `goals`（含 `goalRevision`、`reserves`、`characters`、`weapons`）、库存扫描时间及逐项三态对账。`save_goals(uid, expectedGoalRevision, reserves, characters, weapons?)` 按修订号保存。省略 `weapons` 会保留现有武器卡，提供数组则替换完整武器清单。版本冲突返回 `goal_revision_conflict`。
 - 储备用 `{name,target}` 表示至少持有量。角色卡的 `trainingTarget` 用 `level`、`normalAttack`、`elementalSkill`、`elementalBurst` 保存玩家目标。武器卡用 `{id,name,targetLevel,archived,groups,needsMaterialReview?}` 保存，其中新卡的 `targetLevel` 必填。目标等级须为正整数。角色和武器卡均可先保存目标等级与空 `groups`。
 - 玩家变更目标后，`needsMaterialReview=true` 表示材料需重新核算，对应的 `characterBalances` 或 `weaponBalances` 中该卡的 `materials` 为空。AI 应保留卡片的 `trainingTarget` 或 `targetLevel`，核算后保存新的 `groups` 与 `needsMaterialReview=false`。每组为 `{name,materials}`，`required` 表示从当前练度到目标还需消耗的总量，未扣库存。`target` 和 `required` 均须显式传非负 JSON 整数。材料项可附 `note`、`noteScannedAt`、`actionKind`、`linkedEntryRef` 及 `linkedStepId`。

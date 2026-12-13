@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using System.Windows.Threading;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script;
-using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Instance;
@@ -24,8 +23,9 @@ public sealed partial class IndependentAccountTasksViewModel : ObservableObject
     private readonly ConfigService _config;
     private readonly InventoryStore _inventory;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
-    private static string ScannerFolder => Path.Combine(Global.ScriptPath(), BackpackScannerReportPaths.ScriptFolderName);
+    private string ScannerFolder => Path.Combine(_plans.UserRoot, "JsScript", BackpackScannerReportPaths.ScriptFolderName);
     private AgentRunSnapshot? _latest;
+    private long _inventoryRevision = -1;
 
     internal IndependentAccountTasksViewModel(PlanService plans, AgentRunService runs, ConfigService config)
     {
@@ -98,19 +98,22 @@ public sealed partial class IndependentAccountTasksViewModel : ObservableObject
         ScanUid = options.Any(account => account.Uid == previousScan) ? previousScan : Current;
     }
 
-    private void ReadStatus() => Guard(() =>
+    internal void ReadStatus() => Guard(() =>
     {
         ScannerInstalled = File.Exists(Path.Combine(ScannerFolder, "manifest.json"));
-        var known = _runs.ListKnownRuns().Where(run => run.RunKind is "account_identity" or "inventory_scan")
+        var all = _runs.ListKnownRuns();
+        var known = all.Where(run => run.RunKind is "account_identity" or "inventory_scan")
             .OrderByDescending(run => run.CreatedAt).ToArray();
         var latest = known.FirstOrDefault();
-        Busy = _runs.HasActiveRun || TaskControl.TaskSemaphore.CurrentCount == 0;
+        Busy = _runs.IsTaskBusy;
         CanStop = latest is { EndedAt: null } && latest.HostProcessId == Environment.ProcessId;
-        if (latest == _latest) return;
+        var identity = AccountIdentityState.Latest(all);
+        var uid = identity?.HostProcessId == Environment.ProcessId ? AccountIdentityState.VerifiedUid(identity) : null;
+        var revision = InventoryStore.Revision;
+        if (latest == _latest && uid == VerifiedUid && revision == _inventoryRevision) return;
         _latest = latest;
-
-        var latestIdentity = known.FirstOrDefault(run => run.HostProcessId == Environment.ProcessId);
-        VerifiedUid = latestIdentity is { State: AgentRunStates.Succeeded } ? latestIdentity.ObservedUid : null;
+        VerifiedUid = uid;
+        _inventoryRevision = revision;
         RunSummary = latest is null ? "空闲" : $"{latest.TaskName} · {TargetBoardViewModel.StatusLabel(latest.State)} · {latest.Message}";
         RecentRuns = known.Where(run => run.EndedAt.HasValue).Take(5).Select(run => new AccountTaskHistory(
             run.TaskName, TargetBoardViewModel.StatusLabel(run.State), run.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture),

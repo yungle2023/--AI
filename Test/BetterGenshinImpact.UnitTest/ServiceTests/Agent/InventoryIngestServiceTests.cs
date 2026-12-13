@@ -257,6 +257,67 @@ public sealed class InventoryIngestServiceTests : IDisposable
         Assert.Null(found.Items);
     }
 
+    [Theory]
+    [InlineData("scan_inventory", "succeeded")]
+    [InlineData("scan_inventory", "failed")]
+    [InlineData("account_plan", "succeeded")]
+    [InlineData("account_plan_batch", "cancelled")]
+    [InlineData("switch_account", "running")]
+    public void AccountOperationsInvalidateEarlierManualImport(string task, string state)
+    {
+        const string a = "111111111", b = "222222222";
+        PlaceReport("默认账户", ReadFixture("backpack-scanner-scan-result-sample.txt"));
+        _runs["a"] = SucceededIdentity("a", a, "verify_account");
+        _runs["b"] = SucceededIdentity("b", b, task, Local("2026-12-11 16:55:00")) with
+        {
+            State = state, Uid = b, SwitchAccount = task != "account_plan_batch",
+            RunKind = task == "scan_inventory" ? "inventory_scan" : task
+        };
+        Assert.Equal("stale_uid_verification", CreateService().Ingest("a").ErrorCode);
+        var store = new InventoryStore(_userRoot);
+        Assert.Null(store.Load(a));
+        Assert.Null(store.Load(b));
+        var identity = AccountIdentityState.Latest(_runs.Values);
+        Assert.Equal(state == "succeeded" ? b : null, AccountIdentityState.VerifiedUid(identity));
+    }
+
+    [Fact]
+    public void ManualReportDoesNotAssumeInstalledScriptVersion()
+    {
+        const string uid = "111111111";
+        PlaceReport("默认账户", ReadFixture("backpack-scanner-scan-result-sample.txt"));
+        _runs["a"] = SucceededIdentity("a", uid, "verify_account");
+        Assert.True(CreateService().Ingest("a").CurrentReplaced);
+        Assert.Equal("unknown", new InventoryStore(_userRoot).Load(uid)!.SourceVersion);
+    }
+
+    [Fact]
+    public void IndependentPageRefreshesFromPlanAndManualIngest()
+    {
+        using var semaphore = new SemaphoreSlim(1);
+        var runs = new AgentRunService(getInstallRoot: () => _root, taskSemaphore: semaphore, useGlobalCancellationContext: false);
+        var plans = new PlanService(null!, _userRoot);
+        var folder = Path.Combine(_userRoot, "AgentRuns");
+        Directory.CreateDirectory(folder);
+        var a = SucceededIdentity("first", "111111111", "verify_account") with
+            { RunKind = "account_identity", HostProcessId = Environment.ProcessId };
+        var b = SucceededIdentity("second", "222222222", "account_plan", Local("2026-12-11 16:55:00")) with
+            { RunKind = "account_plan", Uid = "222222222", SwitchAccount = true, HostProcessId = Environment.ProcessId };
+        AgentRunService.WriteJsonAtomically(Path.Combine(folder, "first.json"), a);
+        var vm = new ViewModel.Pages.IndependentAccountTasksViewModel(plans, runs, null!);
+        vm.ReadStatus();
+        Assert.Equal(a.ObservedUid, vm.VerifiedUid);
+        AgentRunService.WriteJsonAtomically(Path.Combine(folder, "second.json"), b);
+        Assert.NotNull(runs.GetRun("second"));
+        vm.ReadStatus();
+        Assert.Equal(b.ObservedUid, vm.VerifiedUid);
+        Assert.Contains("暂无", vm.SnapshotText);
+        var text = ReadFixture("backpack-scanner-scan-result-sample.txt");
+        new InventorySnapshotIngestor(_userRoot).IngestReportText(b.Uid!, text);
+        vm.ReadStatus();
+        Assert.Contains("16:54:12", vm.SnapshotText);
+    }
+
     private InventoryIngestService CreateService() =>
         new(_userRoot,
             id => _runs.TryGetValue(id, out var run) ? run : null,

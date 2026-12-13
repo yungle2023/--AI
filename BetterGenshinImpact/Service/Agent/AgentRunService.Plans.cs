@@ -138,6 +138,7 @@ public sealed partial class AgentRunService
 
     private async Task ExecutePlanAsync(ActiveRunHandle handle, FrozenPlan input, CancellationToken ct, int? batchIndex = null)
     {
+        input.RequireSameGameDay();
         var config = handle.FrozenConfig!;
         TaskRunner? runner = null;
         // Tests may inject step/group executors; skip game runtime in that case.
@@ -154,11 +155,13 @@ public sealed partial class AgentRunService
             if (input.SwitchTarget is { } target)
             {
                 if (useProductionRuntime) await new ReturnMainUiTask().Start(ct);
+                input.RequireSameGameDay();
                 var observed = (await _accountExecutor(handle.RunId, target, ct)).ToString(CultureInfo.InvariantCulture);
                 UpdatePlanObservedUid(handle, batchIndex, observed);
                 if (observed != input.Plan.Uid)
                     throw new AgentTaskFailureException("uid_mismatch", $"切换后的 UID {observed} 与计划 {input.Plan.Uid} 不一致。");
             }
+            var identityRecorded = input.SwitchTarget is not null;
             var failed = false;
             for (var i = input.StartIndex; i < input.Plan.Steps.Length; i++)
             {
@@ -172,6 +175,12 @@ public sealed partial class AgentRunService
                     await new ReturnMainUiTask().Start(ct);
                 }
                 await _uidVerifier.VerifyAsync(input.Plan.Uid, ct);
+                if (!identityRecorded)
+                {
+                    UpdatePlanObservedUid(handle, batchIndex, input.Plan.Uid);
+                    identityRecorded = true;
+                }
+                input.RequireSameGameDay();
                 UpdateStep(handle, batchIndex, i, "running");
                 try
                 {
@@ -249,6 +258,7 @@ public sealed partial class AgentRunService
             ct.ThrowIfCancellationRequested();
             var index = sequence[position];
             var plan = batch.Plans[index];
+            plan.RequireSameGameDay();
             lock (_sync)
             {
                 var snapshot = _runsById[handle.RunId];
@@ -265,6 +275,7 @@ public sealed partial class AgentRunService
             }
             catch (AgentTaskFailureException ex) when (!IsPlanRunCancelled(handle, ct))
             {
+                if (ex.ErrorCode == "game_day_changed") throw;
                 failures++;
                 CompleteBatchAccount(handle, index, plan, ct, ex);
                 if (!batch.ContinueOnError ||
@@ -392,7 +403,7 @@ public sealed partial class AgentRunService
                 await new ClaimBattlePassRewardsTask().DoOnce(ct);
                 break;
             case "auto_domain":
-                var (party, domain, sunday) = template.GetDomainConfig();
+                var (party, domain, sunday, _, _, _) = template.GetDomainSchedule(input.CheckedGameDay.DayOfWeek);
                 if (string.IsNullOrWhiteSpace(domain)) throw new InvalidOperationException("模板未选择今日秘境。");
                 var strategy = ResolvePlanStrategy(config.AutoFightConfig.StrategyName);
                 var domainConfig = stepSettings?.AutoDomainConfig ?? config.AutoDomainConfig;
@@ -415,8 +426,8 @@ public sealed partial class AgentRunService
                 await boss.Start(ct);
                 break;
             case "auto_ley_line_outcrop":
-                if (!template.ShouldRunLeyLineToday()) throw new AgentTaskFailureException("step_skipped", "模板未安排今日地脉花。");
-                var ley = BuildPlanLeyLineConfig(template, config.AutoLeyLineOutcropConfig);
+                if (!template.ShouldRunLeyLineOn(input.CheckedGameDay.DayOfWeek)) throw new AgentTaskFailureException("step_skipped", "模板未安排今日地脉花。");
+                var ley = BuildPlanLeyLineConfig(template, config.AutoLeyLineOutcropConfig, input.CheckedGameDay.DayOfWeek);
                 var param = new AutoLeyLineOutcropParam();
                 param.SetAutoLeyLineOutcropConfig(ley);
                 await new AutoLeyLineOutcropTask(param, template.LeyLineOneDragonMode).RunInPlanAsync(ct);
@@ -425,10 +436,10 @@ public sealed partial class AgentRunService
         }
     }
 
-    internal static AutoLeyLineOutcropConfig BuildPlanLeyLineConfig(OneDragonFlowConfig template, AutoLeyLineOutcropConfig baseline)
+    internal static AutoLeyLineOutcropConfig BuildPlanLeyLineConfig(OneDragonFlowConfig template, AutoLeyLineOutcropConfig baseline, DayOfWeek day)
     {
         var ley = CloneSection(baseline);
-        (ley.LeyLineOutcropType, ley.Country) = template.GetLeyLineConfigForToday(ley);
+        (ley.LeyLineOutcropType, ley.Country) = template.GetLeyLineConfig(day, ley);
         ley.IsResinExhaustionMode = template.LeyLineResinExhaustionMode;
         ley.OpenModeCountMin = template.LeyLineOpenModeCountMin;
         if (template.LeyLineRunCount > 0) ley.Count = template.LeyLineRunCount;

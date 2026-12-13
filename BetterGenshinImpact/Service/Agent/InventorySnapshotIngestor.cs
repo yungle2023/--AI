@@ -32,7 +32,7 @@ internal sealed class InventorySnapshotIngestor
     internal InventorySaveResult IngestReportText(
         string uid,
         string reportText,
-        string sourceVersion = "1.2.0",
+        string sourceVersion = "unknown",
         string? sourceHash = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(uid);
@@ -43,7 +43,7 @@ internal sealed class InventorySnapshotIngestor
     internal InventorySaveResult IngestReportFile(
         string uid,
         string reportPath,
-        string sourceVersion = "1.2.0",
+        string sourceVersion = "unknown",
         string? sourceHash = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reportPath);
@@ -55,9 +55,10 @@ internal sealed class InventorySnapshotIngestor
     }
     internal (InventorySnapshot Snapshot, InventorySaveResult Save) IngestVerifiedReport(
         string uid, InventoryReportFile report, DateTimeOffset verifiedAt, CancellationToken ct = default,
-        bool hasNewReportContent = false)
+        bool hasNewReportContent = false, string? sourceVersion = null)
     {
-        var snapshot = BackpackScannerReportParser.Parse(report.Text, PlanService.Uid(uid), sourceHash: report.Hash);
+        var snapshot = BackpackScannerReportParser.Parse(report.Text, PlanService.Uid(uid),
+            string.IsNullOrWhiteSpace(sourceVersion) ? "unknown" : sourceVersion.Trim(), report.Hash);
         // The script records the local start time at second precision.
         var earliest = verifiedAt.AddTicks(-(verifiedAt.Ticks % TimeSpan.TicksPerSecond));
         // Tolerate file-clock skew only when this managed execution changed the report content.

@@ -70,11 +70,6 @@ public sealed partial class PlanService
 
     private DateOnly CurrentGameDay() => DateOnly.FromDateTime(_clock.GetServerTimeNow().AddHours(-4).DateTime);
 
-    private void RequireValidInputs(FrozenPlan input, AllConfig config)
-    {
-        RequireNoPreflightErrors(ValidateInputs(input, config, CurrentGameDay()));
-    }
-
     private static void RequireNoPreflightErrors(List<PlanPreflightIssue> issues)
     {
         if (issues.FirstOrDefault(issue => issue.Severity == "error") is { } first)

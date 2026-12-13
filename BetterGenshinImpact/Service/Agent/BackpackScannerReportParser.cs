@@ -31,14 +31,27 @@ internal static class BackpackScannerReportParser
         @"^【(?<tab>[^】]+)】(?<have>\d+)/(?<total>\d+)\s*种\s*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    private static readonly Regex SummaryLine = new(
+        @"^\s+(?<tab>.+?)\s+(?<count>\d+)\s*种$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private static readonly Regex ItemLine = new(
         @"^\s+(?<name>.+?)\s+×(?<count>\d+|\?)\s*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    // 校验文本结构，不能用 observed/catalog 的比例推断扫描覆盖率。
+    internal static bool MatchesLayout(string tab, TabKindCount counts, int rows, int positive)
+    {
+        if (counts.ObservedKinds < 0 || counts.ObservedKinds > counts.CatalogKinds ||
+            rows > counts.CatalogKinds || positive != counts.ObservedKinds) return false;
+        // 这三个页签输出目录中的所有物品。其他页签允许稀疏输出，包括原石、摩拉的额外零值。
+        return tab is not ("养成道具" or "食物" or "材料") || rows == counts.CatalogKinds;
+    }
+
     internal static InventorySnapshot Parse(
         string reportText,
         string uid,
-        string sourceVersion = "1.2.0",
+        string sourceVersion = "unknown",
         string? sourceHash = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(uid);
@@ -52,6 +65,8 @@ internal static class BackpackScannerReportParser
         var problems = new List<string>();
         var tabKindCounts = new Dictionary<string, TabKindCount>(StringComparer.Ordinal);
         var tabOrder = new List<string>();
+        Dictionary<string, int>? summary = null;
+        var names = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var raw in reportText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
         {
@@ -87,6 +102,20 @@ internal static class BackpackScannerReportParser
 
             if (currentSection == Section.Header)
             {
+                if (line == "统计：")
+                {
+                    if (summary is not null) problems.Add("统计区重复");
+                    summary = new(StringComparer.Ordinal);
+                    continue;
+                }
+                if (summary is not null)
+                {
+                    var row = SummaryLine.Match(line);
+                    if (!row.Success || !int.TryParse(row.Groups["count"].Value, out var count) ||
+                        !summary.TryAdd(row.Groups["tab"].Value, count))
+                        problems.Add($"统计行无效或重复：{line}");
+                    continue;
+                }
                 var time = TimeLine.Match(line);
                 if (time.Success)
                 {
@@ -104,11 +133,26 @@ internal static class BackpackScannerReportParser
             var item = ItemLine.Match(line);
             if (item.Success)
             {
+                var name = item.Groups["name"].Value.Trim();
+                if (name.Length == 0 || !names.Add(name)) problems.Add($"物品名为空或重复：{name}");
                 rawItems.Add((
-                    item.Groups["name"].Value.Trim(),
+                    name,
                     item.Groups["count"].Value,
                     currentTab));
             }
+            else problems.Add($"无法解析物品明细：{line}");
+        }
+
+        if (summary is not null && (summary.Count != tabKindCounts.Count ||
+            summary.Any(pair => !tabKindCounts.TryGetValue(pair.Key, out var counts) || counts.ObservedKinds != pair.Value)))
+            problems.Add("统计与实际页签或种类数不一致");
+        var byTab = rawItems.ToLookup(item => item.Tab);
+        foreach (var (tab, counts) in tabKindCounts)
+        {
+            var rows = byTab[tab];
+            if (!MatchesLayout(tab, counts, rows.Count(), rows.Count(row =>
+                    int.TryParse(row.CountToken, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0)))
+                problems.Add($"页签「{tab}」的物品明细与统计不符");
         }
 
         if (!DateTime.TryParseExact(scannedAt, TimestampFormat, CultureInfo.InvariantCulture,

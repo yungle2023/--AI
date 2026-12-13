@@ -541,15 +541,7 @@ public partial class ScriptService : IScriptService
             executeProject: async (project, token) =>
             {
                 _triggers.ClearTriggers();
-                if (inventoryScan is not null && ManagedInventoryScan.IsScanner(project))
-                {
-                    var result = await inventoryScan.RunAsync(accountUid, project,
-                        scanToken => ExecuteProject(project, inPlan: true, scanToken, accountUid), token);
-                    if (result.AttemptPath is not null)
-                        throw new AgentTaskFailureException("inventory_incomplete", "本次库存报告不完整，已保留为最近尝试。");
-                }
-                else
-                    await ExecuteProject(project, inPlan: true, token, accountUid);
+                await ExecuteProject(project, inPlan: true, token, accountUid, inventoryScan);
             },
             shouldSkip: project => ShouldSkipTask(project, accountUid),
             beforeEach: async token => await _blessingOfTheWelkinMoonTask.Start(token),
@@ -571,12 +563,11 @@ public partial class ScriptService : IScriptService
         await _blessingOfTheWelkinMoonTask.Start(ct, checkOutsideResetWindow: true);
         ct.ThrowIfCancellationRequested();
         _triggers.ClearTriggers();
-        var result = await scan.RunAsync(uid, project, token => ExecuteProject(project, inPlan: true, token, uid), ct);
-        if (result.AttemptPath is not null)
-            throw new AgentTaskFailureException("inventory_incomplete", "本次库存报告不完整，已保留为最近尝试。");
+        await ExecuteProject(project, inPlan: true, ct, uid, scan);
     }
 
-    private async Task ExecuteProject(ScriptGroupProject project, bool inPlan = false, CancellationToken ct = default, string? accountUid = null)
+    private async Task ExecuteProject(ScriptGroupProject project, bool inPlan = false, CancellationToken ct = default,
+        string? accountUid = null, ManagedInventoryScan? inventoryScan = null)
     {
         RunnerContext.Instance.CurrentScriptProject = project;
         if (project.Type == "Javascript")
@@ -591,7 +582,13 @@ public partial class ScriptService : IScriptService
             var hasSettingsBeforeRun = project.JsScriptSettingsObject != null;
             try
             {
-                await project.Run(inPlan, ct, accountUid);
+                if (inventoryScan is not null && ManagedInventoryScan.IsScanner(project))
+                {
+                    ArgumentNullException.ThrowIfNull(accountUid);
+                    await project.RunCoreAsync(inPlan, ct, accountUid,
+                        (execute, token) => inventoryScan.RunAsync(accountUid, project, execute, token));
+                }
+                else await project.Run(inPlan, ct, accountUid);
             }
             finally
             {

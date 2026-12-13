@@ -80,6 +80,71 @@ public sealed class ManagedInventoryScanTests : IDisposable
         Assert.Null(new InventoryStore(_root).Load(FirstUid));
     }
 
+    [Theory]
+    [InlineData("2.3.4", "2.3.4")]
+    [InlineData("", "unknown")]
+    public async Task ScanRecordsExecutedManifestVersion(string version, string expected)
+    {
+        var script = new Core.Script.Project.ScriptProject("BackpackScanner", _root,
+            $$"""{"name":"BackpackScanner","version":"{{version}}","main":"main.js"}""", "");
+        var scan = new ManagedInventoryScan(new InventorySnapshotIngestor(_root), (_, _) => Task.CompletedTask, _root);
+        var project = new ScriptGroupProject(script);
+        await scan.RunAsync(FirstUid, project, _ => WriteReport("默认账户", 101), CancellationToken.None);
+        Assert.Equal(expected, new InventoryStore(_root).Load(FirstUid)!.SourceVersion);
+    }
+
+    [Fact]
+    public async Task IncompleteReportFailsExecutionAndSuccessfulRetryUpdatesInventory()
+    {
+        var scan = new ManagedInventoryScan(new InventorySnapshotIngestor(_root), (_, _) => Task.CompletedTask, _root);
+        var project = Project("甲");
+        var store = new InventoryStore(_root);
+        var failure = await Assert.ThrowsAsync<AgentTaskFailureException>(() => scan.RunAsync(FirstUid, project,
+            _ => WriteReport("甲", 0), CancellationToken.None));
+        Assert.Equal("inventory_incomplete", failure.ErrorCode);
+        Assert.NotNull(store.LoadAttempt(FirstUid));
+        Assert.Null(store.Load(FirstUid));
+        var revision = InventoryStore.Revision;
+        await scan.RunAsync(FirstUid, project, _ => WriteReport("甲", 200), CancellationToken.None);
+        Assert.True(InventoryStore.Revision > revision);
+        Assert.Equal(200, store.Load(FirstUid)!.Find("摩拉")!.Count);
+    }
+
+    [Fact]
+    public async Task GroupCompletionSkipOnlyAppliesAfterVerifiedArchive()
+    {
+        var group = ScriptGroup.FromJson("""
+            {"Name":"demo","Projects":[{"Name":"BackpackScanner","FolderName":"BackpackScanner","Type":"Javascript"}]}
+            """);
+        var rule = group.Config.PathingConfig.TaskCompletionSkipRuleConfig;
+        rule.Enable = true;
+        rule.BoundaryTime = -1;
+        rule.LastRunGapSeconds = 600;
+        rule.IsBoundaryTimeBasedOnServerTime = false;
+        var script = new Core.Script.Project.ScriptProject("BackpackScanner", _root,
+            """{"name":"BackpackScanner","version":"1.2.0","main":"main.js"}""", "");
+        var project = new ScriptGroupProject(script) { GroupInfo = group };
+        var scan = new ManagedInventoryScan(new InventorySnapshotIngestor(_root), (_, _) => Task.CompletedTask, _root);
+        var records = new List<GameTask.LogParse.DailyExecutionRecord> { new() { ExecutionRecords = [] } };
+        var writes = new List<bool>();
+        Task Run(int count) => project.RunCoreAsync(true, CancellationToken.None, FirstUid,
+            (_, ct) => scan.RunAsync(FirstUid, project, _ => WriteReport("默认账户", count), ct),
+            record =>
+            {
+                writes.Add(record.IsSuccessful);
+                records[0].ExecutionRecords.RemoveAll(previous => previous.Id == record.Id);
+                records[0].ExecutionRecords.Add(record);
+            });
+
+        await Assert.ThrowsAsync<AgentTaskFailureException>(() => Run(0));
+        Assert.Equal([false], writes);
+        Assert.False(GameTask.LogParse.ExecutionRecordStorage.IsSkipTask(project, out _, records, FirstUid));
+        await Run(100);
+        Assert.Equal([false, false, true], writes);
+        Assert.True(GameTask.LogParse.ExecutionRecordStorage.IsSkipTask(project, out _, records, FirstUid));
+        Assert.False(GameTask.LogParse.ExecutionRecordStorage.IsSkipTask(project, out _, records, SecondUid));
+    }
+
     private static ScriptGroupProject Project(string account)
     {
         var settings = new ExpandoObject();

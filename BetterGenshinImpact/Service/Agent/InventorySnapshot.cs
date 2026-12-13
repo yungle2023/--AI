@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Globalization;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Converters;
 
@@ -71,9 +72,27 @@ internal sealed class InventorySnapshot
         Items.FirstOrDefault(i => string.Equals(i.Name, name, StringComparison.Ordinal));
 
     /// <summary>是否可作为「当前有效快照」覆盖 snapshot.json。</summary>
-    internal bool IsAcceptableAsCurrent =>
-        Integrity == InventoryReportIntegrity.Usable &&
-        Items.Any(i => i.State is InventoryItemState.Confirmed or InventoryItemState.ConfirmedAbsent);
+    internal bool IsAcceptableAsCurrent
+    {
+        get
+        {
+            if (Integrity != InventoryReportIntegrity.Usable || Problems.Count != 0 || Items.Count == 0 ||
+                !DateTime.TryParseExact(ScannedAt, BackpackScannerReportParser.TimestampFormat,
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) return false;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in Items)
+            {
+                if (string.IsNullOrWhiteSpace(item.Name) || !names.Add(item.Name) ||
+                    item is not ({ State: InventoryItemState.Confirmed, Count: > 0 } or
+                        { State: InventoryItemState.ConfirmedAbsent, Count: 0 })) return false;
+            }
+            if (TabKindCounts.Count == 0) return true;
+            var byTab = Items.ToLookup(i => i.Tab);
+            return byTab.All(group => group.Key is not null && TabKindCounts.ContainsKey(group.Key)) &&
+                TabKindCounts.All(pair => BackpackScannerReportParser.MatchesLayout(pair.Key, pair.Value,
+                    byTab[pair.Key].Count(), byTab[pair.Key].Count(i => i.Count > 0)));
+        }
+    }
 }
 
 internal sealed class InventorySnapshotDocument

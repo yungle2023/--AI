@@ -40,7 +40,7 @@ public sealed class GoalServiceTests : IDisposable
         Assert.Empty(service.Get(Uid).CharacterBalances[0].Materials);
         new InventoryStore(_root).Save(new InventorySnapshot
         {
-            Uid = Uid, Integrity = InventoryReportIntegrity.Usable,
+            Uid = Uid, ScannedAt = "2026-12-12 08:00:00", Integrity = InventoryReportIntegrity.Usable,
             Items = [new("摩拉", InventoryItemState.Confirmed, 30, null)]
         });
         var pending = Assert.Single(service.Get(Uid, includePendingInventory: true).CharacterBalances[0].Materials);

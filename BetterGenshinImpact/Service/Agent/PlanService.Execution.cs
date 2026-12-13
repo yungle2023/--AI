@@ -15,6 +15,16 @@ internal sealed record FrozenPlan(AgentAccountPlan Plan, OneDragonFlowConfig? Te
     IReadOnlyDictionary<string, OfflineBoardSettings> StepSettings, int StartIndex,
     IReadOnlyDictionary<string, PlanScriptSource> Scripts)
 {
+    internal DateOnly CheckedGameDay { get; init; }
+    internal Func<DateOnly>? ReadGameDay { get; init; }
+
+    internal void RequireSameGameDay()
+    {
+        if (ReadGameDay is not null && ReadGameDay() != CheckedGameDay)
+            throw new AgentTaskFailureException("game_day_changed",
+                $"已跨过游戏日重置时间，停止执行 {CheckedGameDay:yyyy-MM-dd} 预检的安排。请重新预检后提交。");
+    }
+
     internal Func<string, string, string, bool>? SaveBossProgress { get; init; }
     internal Action? ClearStartOnSuccess { get; init; }
     internal SavedAccountTarget? SwitchTarget { get; init; }
@@ -31,7 +41,7 @@ public sealed partial class PlanService
         var date = Day(day);
         return runs.SubmitPlan($"{Uid(uid)}/{date}", requestId, revision, config, switchAccount, () =>
         {
-            lock (_sync) return FreezeForRun(uid, date, expected, config, switchAccount);
+            lock (_sync) return FreezeForRun(uid, date, expected, config, switchAccount, CurrentGameDay());
         });
     }
 
@@ -50,9 +60,10 @@ public sealed partial class PlanService
         {
             lock (_sync)
             {
+                var checkedDay = CurrentGameDay();
                 return new FrozenPlanBatch(normalized.Select(entry =>
                 {
-                    try { return FreezeForRun(entry.Uid, entry.Day!, entry.ExpectedPlanRevision, config, switchAccount: true); }
+                    try { return FreezeForRun(entry.Uid, entry.Day!, entry.ExpectedPlanRevision, config, switchAccount: true, checkedDay); }
                     catch (PlanException ex)
                     {
                         throw new PlanException(ex.Code, $"账号 {entry.Uid}：{ex.Message}", new BatchPlanError(entry.Uid, ex.Details));
@@ -62,14 +73,15 @@ public sealed partial class PlanService
         });
     }
 
-    private FrozenPlan FreezeForRun(string uid, string day, long expected, AllConfig config, bool switchAccount)
+    private FrozenPlan FreezeForRun(string uid, string day, long expected, AllConfig config, bool switchAccount, DateOnly checkedDay)
     {
         var plan = Get(uid, day);
         CheckRevision(plan, expected);
         var frozen = Freeze(plan);
-        RequireValidInputs(frozen, config);
+        RequireNoPreflightErrors(ValidateInputs(frozen, config, checkedDay));
         return frozen with
         {
+            CheckedGameDay = checkedDay, ReadGameDay = CurrentGameDay,
             SaveBossProgress = (stepId, previous, updated) =>
                 TrySaveBossProgress(frozen.Plan, stepId, previous, updated),
             ClearStartOnSuccess = frozen.StartIndex > 0 && frozen.Plan.OfflineNextStepId is { } startId

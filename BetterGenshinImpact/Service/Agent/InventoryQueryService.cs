@@ -44,7 +44,7 @@ internal sealed class InventoryQueryService
             };
         }
 
-        var (current, previous, attempt) = _store.LoadSet(normalized);
+        var (current, previous, attempt, warnings) = _store.LoadSet(normalized);
         var previousInfo = ToRelated(previous, "previous", _store.PreviousSnapshotPath(normalized), names, tabs);
         var attemptInfo = ToRelated(attempt, "attempt", _store.AttemptSnapshotPath(normalized), names, tabs);
 
@@ -54,6 +54,7 @@ internal sealed class InventoryQueryService
             {
                 Success = true,
                 Found = false,
+                StorageWarnings = warnings,
                 Uid = normalized,
                 Items = names is null ? null : ToItems(null, names, tabs),
                 Message = $"UID {normalized} 尚无当前有效库存快照。",
@@ -68,19 +69,20 @@ internal sealed class InventoryQueryService
             };
         }
 
-        return FromSnapshot(current, normalized, previousInfo, attemptInfo, names, tabs);
+        return FromSnapshot(current, normalized, previousInfo, attemptInfo, names, tabs, warnings);
     }
 
     private InventoryQueryReport FromSnapshot(
         InventorySnapshot snapshot,
         string normalized,
         InventoryRelatedSnapshotInfo? previous,
-        InventoryRelatedSnapshotInfo? attempt, string[]? names, string[]? tabs)
+        InventoryRelatedSnapshotInfo? attempt, string[]? names, string[]? tabs, string[] warnings)
     {
         return new InventoryQueryReport
         {
             Success = true,
             Found = true,
+            StorageWarnings = warnings,
             Uid = snapshot.Uid,
             ScannedAt = snapshot.ScannedAt,
             ElapsedSeconds = snapshot.ElapsedSeconds,
@@ -166,6 +168,7 @@ internal sealed class InventoryQueryService
 
 internal sealed class InventoryQueryReport
 {
+    public string[] StorageWarnings { get; init; } = [];
     public bool Success { get; init; }
     public bool Found { get; init; }
     public string? Uid { get; init; }
