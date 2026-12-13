@@ -1,5 +1,6 @@
 using System.Text;
 using BetterGenshinImpact.Service.Agent;
+using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests.Agent;
 
@@ -151,6 +152,89 @@ public sealed class InventoryStoreTests : IDisposable
     {
         var text = $"背包扫描结果\n时间：2026-12-11 16:54:12  耗时：1s\n统计：\n  抽卡资源&摩拉  1 种\n【抽卡资源&摩拉】1/6 种\n{rows}";
         Assert.Equal(acceptable, BackpackScannerReportParser.Parse(text, "111111111").IsAcceptableAsCurrent);
+    }
+
+    [Theory]
+    [InlineData("1.2.0", 0, 45)]
+    [InlineData("1.2.0", 1, 45)]
+    [InlineData("1.2.0", 1, 0)]
+    [InlineData("1.2.0", 0, 0)]
+    [InlineData("unknown", 0, 45)]
+    public void CurrencyBalancesCountSuccessfulZeroReadings(string version, int primogems, int mora)
+    {
+        const string uid = "111111111";
+        var text = CurrencyReport($"  原石 ×{primogems}\n  摩拉 ×{mora}");
+        Assert.True(new InventorySnapshotIngestor(_store).IngestReportText(uid, text, version).CurrentReplaced);
+        var saved = new InventoryStore(_root).Load(uid)!;
+        Assert.Equal(primogems, saved.Find("原石")!.Count);
+        Assert.Equal(mora, saved.Find("摩拉")!.Count);
+        Assert.Equal(2, saved.TabKindCounts["抽卡资源&摩拉"].ObservedKinds);
+    }
+
+    private static string CurrencyReport(string rows) =>
+        $"背包扫描结果\n时间：2026-12-11 16:54:12  耗时：1s\n统计：\n  抽卡资源&摩拉  2 种\n【抽卡资源&摩拉】2/6 种\n{rows}";
+
+    [Theory]
+    [InlineData("  原石 ×?\n  摩拉 ×45")]
+    [InlineData("  原石 ×0\n  原石 ×45")]
+    [InlineData("  摩拉 ×45")]
+    [InlineData("  摩拉 ×45\n  纠缠之缘 ×1")]
+    [InlineData("  原石 ×0\n  摩拉 ×45\n  纠缠之缘 ×1")]
+    public void CurrencyBalanceExceptionDoesNotHideInvalidRows(string rows)
+    {
+        Assert.False(BackpackScannerReportParser.Parse(CurrencyReport(rows), "111111111", "1.2.0")
+            .IsAcceptableAsCurrent);
+    }
+
+    [Theory]
+    [InlineData("missingBoth")]
+    [InlineData("missingCounts")]
+    [InlineData("missingStatus")]
+    [InlineData("wrongTab")]
+    [InlineData("partial")]
+    [InlineData("truncated")]
+    public void InvalidTabEvidenceCannotPreventSameSourceRepair(string damage)
+    {
+        const string uid = "111111111";
+        var text = ReadFixture("backpack-scanner-scan-result-sample.txt");
+        var ingestor = new InventorySnapshotIngestor(_store);
+        Assert.True(ingestor.IngestReportText(uid, text, "1.2.0", "same").CurrentReplaced);
+        var path = _store.SnapshotPath(uid);
+        var doc = JObject.Parse(File.ReadAllText(path));
+        var count = doc["items"]!.Count();
+        if (damage is "missingBoth" or "truncated")
+            doc["items"] = new JArray(doc["items"]![0]!);
+        if (damage is "missingBoth" or "missingCounts") doc.Remove("tabKindCounts");
+        if (damage is "missingBoth" or "missingStatus") doc.Remove("tabStatus");
+        if (damage == "partial") doc["tabStatus"]!["食物"] = "incomplete";
+        if (damage == "wrongTab")
+        {
+            ((JObject)doc["tabStatus"]!).Remove("食物");
+            doc["tabStatus"]!["其他"] = "unknown";
+        }
+        File.WriteAllText(path, doc.ToString());
+        var damaged = _store.LoadSet(uid);
+        Assert.Null(damaged.Current);
+        Assert.Single(damaged.Warnings);
+        Assert.True(ingestor.IngestReportText(uid, text, "1.2.0", "same").CurrentReplaced);
+        Assert.Equal(count, _store.Load(uid)!.Items.Count);
+        Assert.Null(_store.LoadPrevious(uid));
+        Assert.False(ingestor.IngestReportText(uid, text, "1.2.0", "same").CurrentReplaced);
+    }
+
+    [Fact]
+    public void UnrecognizedFoodCandidateRemainsAnAttemptOnly()
+    {
+        const string uid = "111111111";
+        var ingestor = new InventorySnapshotIngestor(_store);
+        const string header = "背包扫描结果\n时间：2026-12-11 16:54:12  耗时：1s\n";
+        var good = header + "【食物】1/2 种\n  巡林官精选 ×1\n  奇怪的米窝窝 ×0";
+        Assert.True(ingestor.IngestReportText(uid, good, "1.2.0", "good").CurrentReplaced);
+        var bad = header + "  「未识别」\n      食物：「巡林官精选」后，最后 ×?\n【问题】1 条\n" +
+            "  · 食物：扫描覆盖或识别证据不完整\n【食物】2/2 种\n  巡林官精选 ×1\n  奇怪的米窝窝 ×?";
+        Assert.False(ingestor.IngestReportText(uid, bad, "1.2.0", "bad").CurrentReplaced);
+        Assert.Equal("good", _store.Load(uid)!.SourceHash);
+        Assert.Equal(InventoryItemState.Unknown, _store.LoadAttempt(uid)!.Find("奇怪的米窝窝")!.State);
     }
 
     [Fact]

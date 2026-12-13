@@ -108,7 +108,8 @@ public sealed partial class IndependentAccountTasksViewModel : ObservableObject
         Busy = _runs.IsTaskBusy;
         CanStop = latest is { EndedAt: null } && latest.HostProcessId == Environment.ProcessId;
         var identity = AccountIdentityState.Latest(all);
-        var uid = identity?.HostProcessId == Environment.ProcessId ? AccountIdentityState.VerifiedUid(identity) : null;
+        var uid = identity is not null && AccountIdentityState.IsCurrentHost(identity)
+            ? AccountIdentityState.VerifiedUid(identity) : null;
         var revision = InventoryStore.Revision;
         if (latest == _latest && uid == VerifiedUid && revision == _inventoryRevision) return;
         _latest = latest;

@@ -258,6 +258,49 @@ public sealed class InventoryIngestServiceTests : IDisposable
     }
 
     [Theory]
+    [InlineData("running", null)]
+    [InlineData("failed", "uid_mismatch")]
+    [InlineData("failed", "uid_unverified")]
+    [InlineData("cancelled", "cancelled")]
+    public void PlanWithoutObservedUidInvalidatesEarlierIdentity(string state, string? error)
+    {
+        const string a = "111111111", b = "222222222";
+        var report = ReadFixture("backpack-scanner-scan-result-sample.txt");
+        PlaceReport("默认账户", report);
+        var store = new InventoryStore(_userRoot);
+        foreach (var uid in new[] { a, b })
+            new InventorySnapshotIngestor(store).IngestReportText(uid, report.Replace("2026-12-11", "2026-12-10"));
+        var beforeA = File.ReadAllBytes(store.SnapshotPath(a));
+        var beforeB = File.ReadAllBytes(store.SnapshotPath(b));
+        _runs["old"] = SucceededIdentity("old", a, "verify_account");
+        _runs["plan"] = SucceededIdentity("plan", a, "account_plan", Local("2026-12-11 16:05:00")) with
+        {
+            RunKind = "account_plan", Uid = a, SwitchAccount = false, ObservedUid = null,
+            State = state, ErrorCode = error
+        };
+        var rejected = CreateService().Ingest("old");
+        Assert.Equal("stale_uid_verification", rejected.ErrorCode);
+        Assert.False(rejected.CurrentReplaced);
+        Assert.Null(AccountIdentityState.VerifiedUid(AccountIdentityState.Latest(_runs.Values)));
+        Assert.Equal(beforeA, File.ReadAllBytes(store.SnapshotPath(a)));
+        Assert.Equal(beforeB, File.ReadAllBytes(store.SnapshotPath(b)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PriorHostCannotAuthorizeImport(bool reusedPid)
+    {
+        _runs["old"] = SucceededIdentity("old", "111111111", "verify_account") with
+        {
+            HostProcessId = reusedPid ? Environment.ProcessId : Environment.ProcessId + 1,
+            CreatedAt = AccountIdentityState.HostStartedAt.AddMinutes(reusedPid ? -2 : 1)
+        };
+        var service = new InventoryIngestService(_userRoot, id => _runs[id], () => _runs.Values, () => _scriptRoot);
+        Assert.Equal("stale_uid_verification", service.Ingest("old").ErrorCode);
+    }
+
+    [Theory]
     [InlineData("scan_inventory", "succeeded")]
     [InlineData("scan_inventory", "failed")]
     [InlineData("account_plan", "succeeded")]
@@ -299,10 +342,11 @@ public sealed class InventoryIngestServiceTests : IDisposable
         var plans = new PlanService(null!, _userRoot);
         var folder = Path.Combine(_userRoot, "AgentRuns");
         Directory.CreateDirectory(folder);
-        var a = SucceededIdentity("first", "111111111", "verify_account") with
-            { RunKind = "account_identity", HostProcessId = Environment.ProcessId };
-        var b = SucceededIdentity("second", "222222222", "account_plan", Local("2026-12-11 16:55:00")) with
-            { RunKind = "account_plan", Uid = "222222222", SwitchAccount = true, HostProcessId = Environment.ProcessId };
+        var now = DateTimeOffset.Now;
+        var a = SucceededIdentity("first", "111111111", "verify_account", now.AddMinutes(1)) with
+            { RunKind = "account_identity" };
+        var b = SucceededIdentity("second", "222222222", "account_plan", now.AddMinutes(2)) with
+            { RunKind = "account_plan", Uid = "222222222", SwitchAccount = true };
         AgentRunService.WriteJsonAtomically(Path.Combine(folder, "first.json"), a);
         var vm = new ViewModel.Pages.IndependentAccountTasksViewModel(plans, runs, null!);
         vm.ReadStatus();
@@ -316,13 +360,19 @@ public sealed class InventoryIngestServiceTests : IDisposable
         new InventorySnapshotIngestor(_userRoot).IngestReportText(b.Uid!, text);
         vm.ReadStatus();
         Assert.Contains("16:54:12", vm.SnapshotText);
+        var failed = b with { RunId = "failed", CreatedAt = now.AddMinutes(3), EndedAt = now.AddMinutes(4),
+            State = AgentRunStates.Failed, SwitchAccount = false, ObservedUid = null, ErrorCode = "uid_mismatch" };
+        AgentRunService.WriteJsonAtomically(Path.Combine(folder, "failed.json"), failed);
+        Assert.NotNull(runs.GetRun("failed"));
+        vm.ReadStatus();
+        Assert.True(string.IsNullOrEmpty(vm.VerifiedUid));
     }
 
     private InventoryIngestService CreateService() =>
-        new(_userRoot,
+        new(new InventorySnapshotIngestor(_userRoot),
             id => _runs.TryGetValue(id, out var run) ? run : null,
             () => _runs.Values,
-            () => _scriptRoot);
+            () => _scriptRoot, hostStartedAt: Local("2026-12-01 00:00:00"));
 
     [Fact]
     public void Ingest_RejectsPreviousAccountReport_EvenWhenFileWasCopiedAfterSwitch()
@@ -393,6 +443,7 @@ public sealed class InventoryIngestServiceTests : IDisposable
         return new AgentRunSnapshot
         {
             RunId = runId,
+            HostProcessId = Environment.ProcessId,
             State = AgentRunStates.Succeeded,
             ObservedUid = observedUid,
             TaskId = taskId,

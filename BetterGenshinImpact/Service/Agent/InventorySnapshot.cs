@@ -86,11 +86,15 @@ internal sealed class InventorySnapshot
                     item is not ({ State: InventoryItemState.Confirmed, Count: > 0 } or
                         { State: InventoryItemState.ConfirmedAbsent, Count: 0 })) return false;
             }
-            if (TabKindCounts.Count == 0) return true;
+            if (TabKindCounts.Count == 0 || TabStatus.Count != TabKindCounts.Count ||
+                TabKindCounts.Keys.Any(tab => string.IsNullOrWhiteSpace(tab) ||
+                    !TabStatus.TryGetValue(tab, out var status) ||
+                    (CoverageFromScriptReturn ? status is not ("complete" or "early_stopped") : status != "unknown")))
+                return false;
             var byTab = Items.ToLookup(i => i.Tab);
             return byTab.All(group => group.Key is not null && TabKindCounts.ContainsKey(group.Key)) &&
                 TabKindCounts.All(pair => BackpackScannerReportParser.MatchesLayout(pair.Key, pair.Value,
-                    byTab[pair.Key].Count(), byTab[pair.Key].Count(i => i.Count > 0)));
+                    byTab[pair.Key].Select(i => (i.Name, i.Count)), SourceVersion));
         }
     }
 }

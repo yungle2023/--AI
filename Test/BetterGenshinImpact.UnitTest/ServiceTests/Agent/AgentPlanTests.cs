@@ -41,13 +41,9 @@ public sealed class AgentPlanTests : IDisposable
         var group = new MaterialGoalGroup("材料", [new("摩拉", 110), new("祝圣油膏", 2), new("未知材料", 1), new("智识之冕", 1)]);
         goals.Save(Uid, 0, [new("摩拉", 200), new("祝圣精华", 7), new("已有自定义物资", 3), new("智识之冕", 1)],
             [new CharacterGoal("one", "角色", null, false, [group])]);
-        new InventoryStore(_plans.UserRoot).Save(new InventorySnapshot
-        {
-            Uid = Uid, ScannedAt = "2026-12-12 08:00:00", Integrity = InventoryReportIntegrity.Usable,
-            Items = [new("摩拉", InventoryItemState.Confirmed, 100, null),
-                new("祝圣精华", InventoryItemState.Confirmed, 4, null),
-                new("祝圣油膏", InventoryItemState.ConfirmedAbsent, 0, null)]
-        });
+        new InventorySnapshotIngestor(_plans.UserRoot).IngestReportText(Uid,
+            "时间：2026-12-12 08:00:00  耗时：1s\n【抽卡资源&摩拉】2/6 种\n  原石 ×1\n  摩拉 ×100\n" +
+            "【狗粮经验】1/2 种\n  祝圣精华 ×4\n  祝圣油膏 ×0");
         using var slot = new SemaphoreSlim(1);
         var runs = new AgentRunService(() => _root, taskSemaphore: slot, executor: (_, _) => Task.CompletedTask);
         var board = new TargetBoardViewModel(_plans, runs, config: null);
@@ -103,6 +99,28 @@ public sealed class AgentPlanTests : IDisposable
             board.SaveGoalEditCommand.Execute(null);
             var pending = Assert.Single(Assert.Single(board.GoalAccounts).Characters.Active).MaterialGroups[0].Materials[0];
             Assert.Equal(new GoalMaterialProgress("摩拉", "100", "待核算", "待核算", false), pending);
+        }
+        finally { board.OnNavigatedFrom(); }
+    }
+
+    [Fact]
+    public void MissingGoalGroupsOnlyDisableTheDamagedAccount()
+    {
+        const string other = "206677049";
+        _plans.Register(Uid);
+        _plans.Register(other);
+        var goals = new GoalService(_plans.UserRoot);
+        goals.Save(other, 0, [new("摩拉", 100)], []);
+        File.WriteAllText(Path.Combine(_plans.UserRoot, "Goals", Uid + ".json"),
+            $$"""{"uid":"{{Uid}}","goalRevision":1,"reserves":[],"characters":[{"id":"c","name":"角色"}]}""");
+        using var slot = new SemaphoreSlim(1);
+        var runs = new AgentRunService(() => _root, taskSemaphore: slot, executor: (_, _) => Task.CompletedTask);
+        var board = new TargetBoardViewModel(_plans, runs, config: null);
+        board.OnNavigatedTo();
+        try
+        {
+            Assert.Equal(-1, board.GoalAccounts.Single(a => a.Uid == Uid).Revision);
+            Assert.Equal(1, board.GoalAccounts.Single(a => a.Uid == other).Revision);
         }
         finally { board.OnNavigatedFrom(); }
     }
@@ -164,11 +182,8 @@ public sealed class AgentPlanTests : IDisposable
             var groups = new[] { new MaterialGoalGroup("武器经验", [new("精锻用魔矿", 20)]) };
             goals.Save(second, withWeapon.GoalRevision, withWeapon.Reserves, withWeapon.Characters,
                 [weapon with { Groups = groups, NeedsMaterialReview = false }]);
-            new InventoryStore(reopened.UserRoot).Save(new InventorySnapshot
-            {
-                Uid = second, ScannedAt = "2026-12-12 08:00:00", Integrity = InventoryReportIntegrity.Usable,
-                Items = [new("精锻用魔矿", InventoryItemState.Confirmed, 7, null)]
-            });
+            new InventorySnapshotIngestor(reopened.UserRoot).IngestReportText(second,
+                "时间：2026-12-12 08:00:00  耗时：1s\n【锻造矿】1/3 种\n  精锻用魔矿 ×7");
             board.EditGoalCommand.Execute(weaponRow);
             Assert.Equal("80", board.TargetLevel);
             board.SaveGoalEditCommand.Execute(null);
@@ -710,6 +725,9 @@ public sealed class AgentPlanTests : IDisposable
         while (runs.HasActiveRun) await Task.Delay(20, timeout.Token);
         Assert.Equal(0, calls);
         Assert.Equal("uid_mismatch", runs.GetRun(run.RunId)!.ErrorCode);
+        var identity = AccountIdentityState.Latest(runs.ListKnownRuns());
+        Assert.Equal(run.RunId, identity?.RunId);
+        Assert.Null(AccountIdentityState.VerifiedUid(identity));
 
         const string stranded = "stranded";
         var running = run.Steps![0] with { State = "running" };

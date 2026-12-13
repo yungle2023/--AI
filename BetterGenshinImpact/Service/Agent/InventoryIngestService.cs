@@ -22,13 +22,16 @@ internal sealed class InventoryIngestService
     private readonly Func<string, AgentRunSnapshot?> _getRun;
     private readonly Func<IEnumerable<AgentRunSnapshot>> _listRuns;
     private readonly Func<string> _scriptRoot;
+    private readonly DateTimeOffset? _hostStartedAt;
 
     internal InventoryIngestService(
         InventorySnapshotIngestor ingestor,
         Func<string, AgentRunSnapshot?> getRun,
         Func<IEnumerable<AgentRunSnapshot>> listRuns,
-        Func<string>? scriptRoot = null)
+        Func<string>? scriptRoot = null,
+        DateTimeOffset? hostStartedAt = null)
     {
+        _hostStartedAt = hostStartedAt;
         _ingestor = ingestor ?? throw new ArgumentNullException(nameof(ingestor));
         _getRun = getRun ?? throw new ArgumentNullException(nameof(getRun));
         _listRuns = listRuns ?? throw new ArgumentNullException(nameof(listRuns));
@@ -44,7 +47,7 @@ internal sealed class InventoryIngestService
     {
     }
 
-    /// <param name="runId">必须是最近一次成功的 verify_account / switch_account，且带 observedUid。</param>
+    /// <param name="runId">必须是本进程最近一次成功的 verify_account / switch_account，且带 observedUid。</param>
     /// <param name="accountName">BackpackScanner 设置里的「账户名称」，只用于定位 record 子目录，不是 UID。</param>
     /// <param name="reportPath">可选；若提供则必须落在 BackpackScanner/record 之下。</param>
     internal InventoryIngestReport Ingest(
@@ -125,6 +128,8 @@ internal sealed class InventoryIngestService
 
     private InventoryIngestReport? EvaluateFreshness(AgentRunSnapshot candidate)
     {
+        if (!AccountIdentityState.IsCurrentHost(candidate, _hostStartedAt))
+            return Fail("stale_uid_verification", "核验记录不属于当前进程，请重新核验当前账号并扫描后再导入。");
         var latest = AccountIdentityState.Latest(_listRuns().Append(candidate));
         if (latest?.RunId != candidate.RunId)
             return Fail("stale_uid_verification",

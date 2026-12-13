@@ -100,7 +100,7 @@ public sealed class ManagedInventoryScanTests : IDisposable
         var project = Project("甲");
         var store = new InventoryStore(_root);
         var failure = await Assert.ThrowsAsync<AgentTaskFailureException>(() => scan.RunAsync(FirstUid, project,
-            _ => WriteReport("甲", 0), CancellationToken.None));
+            _ => WriteReport("甲", null), CancellationToken.None));
         Assert.Equal("inventory_incomplete", failure.ErrorCode);
         Assert.NotNull(store.LoadAttempt(FirstUid));
         Assert.Null(store.Load(FirstUid));
@@ -127,7 +127,7 @@ public sealed class ManagedInventoryScanTests : IDisposable
         var scan = new ManagedInventoryScan(new InventorySnapshotIngestor(_root), (_, _) => Task.CompletedTask, _root);
         var records = new List<GameTask.LogParse.DailyExecutionRecord> { new() { ExecutionRecords = [] } };
         var writes = new List<bool>();
-        Task Run(int count) => project.RunCoreAsync(true, CancellationToken.None, FirstUid,
+        Task Run(int? count) => project.RunCoreAsync(true, CancellationToken.None, FirstUid,
             (_, ct) => scan.RunAsync(FirstUid, project, _ => WriteReport("默认账户", count), ct),
             record =>
             {
@@ -136,7 +136,7 @@ public sealed class ManagedInventoryScanTests : IDisposable
                 records[0].ExecutionRecords.Add(record);
             });
 
-        await Assert.ThrowsAsync<AgentTaskFailureException>(() => Run(0));
+        await Assert.ThrowsAsync<AgentTaskFailureException>(() => Run(null));
         Assert.Equal([false], writes);
         Assert.False(GameTask.LogParse.ExecutionRecordStorage.IsSkipTask(project, out _, records, FirstUid));
         await Run(100);
@@ -152,12 +152,13 @@ public sealed class ManagedInventoryScanTests : IDisposable
         return new ScriptGroupProject("扫描", "BackpackScanner", "Javascript") { JsScriptSettingsObject = settings };
     }
 
-    private Task WriteReport(string account, int count)
+    private Task WriteReport(string account, int? count)
     {
         var dir = Path.Combine(_root, "BackpackScanner", "record", account);
         Directory.CreateDirectory(dir);
         var time = DateTime.Now.ToString(BackpackScannerReportParser.TimestampFormat, System.Globalization.CultureInfo.InvariantCulture);
         var path = Path.Combine(dir, "扫描结果.txt");
-        return File.WriteAllTextAsync(path, $"背包扫描结果\n时间：{time}   耗时：0.1s\n【抽卡资源&摩拉】1/2 种\n  摩拉 ×{count}");
+        var balance = count?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "?";
+        return File.WriteAllTextAsync(path, $"背包扫描结果\n时间：{time}   耗时：0.1s\n【抽卡资源&摩拉】2/6 种\n  原石 ×1\n  摩拉 ×{balance}");
     }
 }

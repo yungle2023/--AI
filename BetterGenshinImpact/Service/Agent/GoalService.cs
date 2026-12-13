@@ -86,10 +86,9 @@ internal sealed class GoalService
         lock (Gate) return Read(normalized);
     }
 
-    internal AccountGoals Save(string? uid, long expectedGoalRevision, ReserveGoal[] reserves, CharacterGoal[] characters,
-        WeaponGoal[]? weapons = null)
+    private static (ReserveGoal[], CharacterGoal[], WeaponGoal[]?) NormalizeCards(
+        ReserveGoal[] reserves, CharacterGoal[] characters, WeaponGoal[]? weapons)
     {
-        var normalized = PlanService.Uid(uid);
         var normalizedReserves = reserves.Select(r =>
             r is null ? throw Invalid("储备项不能为空。") : r with { Name = Label(r.Name) }).ToArray();
         var normalizedCharacters = characters.Select(NormalizeCharacter).ToArray();
@@ -98,7 +97,14 @@ internal sealed class GoalService
         CheckUnique(normalizedCharacters.Select(c => c.Id).ToArray(), "角色卡 ID");
         if (normalizedWeapons is not null) CheckUnique(normalizedWeapons.Select(w => w.Id).ToArray(), "武器卡 ID");
         if (normalizedReserves.Any(r => r.Target < 0)) throw Invalid("储备目标必须为非负整数。");
+        return (normalizedReserves, normalizedCharacters, normalizedWeapons);
+    }
 
+    internal AccountGoals Save(string? uid, long expectedGoalRevision, ReserveGoal[] reserves, CharacterGoal[] characters,
+        WeaponGoal[]? weapons = null)
+    {
+        var normalized = PlanService.Uid(uid);
+        var (normalizedReserves, normalizedCharacters, normalizedWeapons) = NormalizeCards(reserves, characters, weapons);
         lock (Gate)
         {
             var current = Read(normalized);
@@ -141,11 +147,19 @@ internal sealed class GoalService
     {
         var path = PathFor(uid);
         if (!File.Exists(path)) return new(uid, 0, [], []);
-        var document = JsonConvert.DeserializeObject<AccountGoals>(File.ReadAllText(path));
-        if (document is null || document.Uid != uid || document.GoalRevision < 1 ||
-            document.Reserves is null || document.Characters is null || document.Weapons is null)
+        try
+        {
+            var document = JsonConvert.DeserializeObject<AccountGoals>(File.ReadAllText(path));
+            if (document is null || document.Uid != uid || document.GoalRevision < 1 ||
+                document.Reserves is null || document.Characters is null || document.Weapons is null)
+                throw Invalid("目标文件结构无效。");
+            var (reserves, characters, weapons) = NormalizeCards(document.Reserves, document.Characters, document.Weapons);
+            return document with { Reserves = reserves, Characters = characters, Weapons = weapons! };
+        }
+        catch (Exception ex) when (ex is JsonException or PlanException)
+        {
             throw new PlanException("invalid_goals_file", "目标文件无效。");
-        return document;
+        }
     }
 
     private string PathFor(string uid) => Path.Combine(_userRoot, "Goals", uid + ".json");

@@ -40,12 +40,29 @@ internal static class BackpackScannerReportParser
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     // 校验文本结构，不能用 observed/catalog 的比例推断扫描覆盖率。
-    internal static bool MatchesLayout(string tab, TabKindCount counts, int rows, int positive)
+    internal static bool MatchesLayout(string tab, TabKindCount counts,
+        IEnumerable<(string Name, int? Count)> items, string sourceVersion)
     {
+        var rows = 0;
+        var positive = 0;
+        var balances = 0;
+        var zeroBalances = 0;
+        foreach (var (name, count) in items)
+        {
+            rows++;
+            if (count > 0) positive++;
+            if (tab != "抽卡资源&摩拉" || name is not ("原石" or "摩拉")) continue;
+            balances++;
+            if (count == 0) zeroBalances++;
+        }
         if (counts.ObservedKinds < 0 || counts.ObservedKinds > counts.CatalogKinds ||
-            rows > counts.CatalogKinds || positive != counts.ObservedKinds) return false;
-        // 这三个页签输出目录中的所有物品。其他页签允许稀疏输出，包括原石、摩拉的额外零值。
-        return tab is not ("养成道具" or "食物" or "材料") || rows == counts.CatalogKinds;
+            rows > counts.CatalogKinds) return false;
+        if (tab is "养成道具" or "食物" or "材料" && rows != counts.CatalogKinds) return false;
+        // 1.2.0 将两个余额的成功读数计入 observed，包括零。无版本的手动报告还可能使用旧的正数统计。
+        if (tab == "抽卡资源&摩拉" && sourceVersion == "1.2.0")
+            return balances == 2 && positive + zeroBalances == counts.ObservedKinds;
+        return positive == counts.ObservedKinds ||
+            sourceVersion == "unknown" && balances == 2 && positive + zeroBalances == counts.ObservedKinds;
     }
 
     internal static InventorySnapshot Parse(
@@ -61,7 +78,7 @@ internal static class BackpackScannerReportParser
         double? elapsed = null;
         string? currentTab = null;
         var currentSection = Section.Header;
-        var rawItems = new List<(string Name, string CountToken, string? Tab)>();
+        var rawItems = new List<(string Name, int? Count, string? Tab)>();
         var problems = new List<string>();
         var tabKindCounts = new Dictionary<string, TabKindCount>(StringComparer.Ordinal);
         var tabOrder = new List<string>();
@@ -135,10 +152,8 @@ internal static class BackpackScannerReportParser
             {
                 var name = item.Groups["name"].Value.Trim();
                 if (name.Length == 0 || !names.Add(name)) problems.Add($"物品名为空或重复：{name}");
-                rawItems.Add((
-                    name,
-                    item.Groups["count"].Value,
-                    currentTab));
+                rawItems.Add((name, int.TryParse(item.Groups["count"].Value, NumberStyles.None,
+                    CultureInfo.InvariantCulture, out var count) ? count : null, currentTab));
             }
             else problems.Add($"无法解析物品明细：{line}");
         }
@@ -149,9 +164,7 @@ internal static class BackpackScannerReportParser
         var byTab = rawItems.ToLookup(item => item.Tab);
         foreach (var (tab, counts) in tabKindCounts)
         {
-            var rows = byTab[tab];
-            if (!MatchesLayout(tab, counts, rows.Count(), rows.Count(row =>
-                    int.TryParse(row.CountToken, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0)))
+            if (!MatchesLayout(tab, counts, byTab[tab].Select(row => (row.Name, row.Count)), sourceVersion))
                 problems.Add($"页签「{tab}」的物品明细与统计不符");
         }
 
@@ -160,17 +173,16 @@ internal static class BackpackScannerReportParser
             problems.Add("缺少有效的扫描时间");
         if (tabOrder.Count == 0)
             problems.Add("报告未包含任何扫描页签");
-        var untrustedCounts = rawItems.Any(i => !int.TryParse(i.CountToken,
-            NumberStyles.None, CultureInfo.InvariantCulture, out _));
+        var untrustedCounts = rawItems.Any(i => i.Count is null);
         var incomplete = problems.Count > 0 || untrustedCounts;
         var integrity = incomplete
             ? InventoryReportIntegrity.Incomplete
             : InventoryReportIntegrity.Usable;
 
         var items = new List<InventoryItemEntry>(rawItems.Count);
-        foreach (var (name, countToken, tab) in rawItems)
+        foreach (var (name, count, tab) in rawItems)
         {
-            if (!int.TryParse(countToken, NumberStyles.None, CultureInfo.InvariantCulture, out var count))
+            if (count is null)
             {
                 items.Add(new InventoryItemEntry(name, InventoryItemState.Unknown, null, tab));
                 continue;
