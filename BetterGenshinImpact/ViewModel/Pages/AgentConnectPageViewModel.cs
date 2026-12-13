@@ -288,6 +288,18 @@ public partial class AgentConnectPageViewModel : ViewModel
     }
 
     [RelayCommand]
+    private void CopyDispatchPrompt()
+    {
+        Clipboard.SetDataObject($"请只使用 {BetterGiChannel.McpServerName} 控制模块化新版 BetterGI。"
+            + $"先用 get_instance 确认 channel=modular、installRoot 为「{InstallRootPath}」。"
+            + "若连接不符，请报告并停止，不切换到原版、旧开发版或外部脚本。"
+            + "用 read_guide(topic=\"index\") 获取操作指引，再只读相关主题。"
+            + "本次只检查连接，不启动软件或游戏，不修改配置，不提交任务。");
+        _snackbarService.Show("已复制新版接手指令", "请粘贴到已连接本机 MCP 的新会话中。",
+            ControlAppearance.Info, null, TimeSpan.FromSeconds(3));
+    }
+
+    [RelayCommand]
     private void CopySkillPath()
     {
         var skillPath = _clientConfigService.GetDispatchSkillFilePath();

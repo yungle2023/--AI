@@ -21,6 +21,7 @@ internal static class AgentStartupForeground
     private static readonly HashSet<string> YieldableClientProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "ChatGPT",
+        "Doubao",
         "Codex",
         "Claude",
         "Cursor",

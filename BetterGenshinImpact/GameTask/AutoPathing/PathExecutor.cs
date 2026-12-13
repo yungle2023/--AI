@@ -135,6 +135,7 @@ public partial class PathExecutor
 
     public async Task Pathing(PathingTask task)
     {
+        SuccessEnd = false;
         // SuspendableDictionary;
         const string sdKey = "PathExecutor";
         var sd = RunnerContext.Instance.SuspendableDictionary;
@@ -168,6 +169,7 @@ public partial class PathExecutor
         await Delay(100, ct);
         Navigation.WarmUp(task.Info.MapMatchMethod); // 提前加载地图特征点
 
+        var completedSegments = 0;
         foreach (var waypoints in waypointsList) // 按传送点分割的路径
         {
             CurWaypoints = (waypointsList.FindIndex(wps => wps == waypoints), waypoints);
@@ -244,16 +246,14 @@ public partial class PathExecutor
                         }
                     }
 
-                    if (waypoints == waypointsList.Last())
-                    {
-                        SuccessEnd = true;
-                    }
+                    completedSegments++;
                     break;
                 }
-                catch (HandledException handledException)
+                catch (HandledException end)
                 {
-                    SuccessEnd = true;
-                    break;
+                    SuccessEnd = ReachedEnd(end, completedSegments, CurWaypoints.Item1);
+                    if (!SuccessEnd) Logger.LogWarning("地图追踪未完成：{Reason}", end.Message);
+                    return;
                 }
                 catch (NormalEndException normalEndException)
                 {
@@ -304,6 +304,8 @@ public partial class PathExecutor
             }
 
         }
+        // A later teleport segment can finish even after an earlier segment exhausts retries.
+        SuccessEnd = waypointsList.Count > 0 && completedSegments == waypointsList.Count;
     }
 
     private bool IsTargetPoint(WaypointForTrack waypoint)
@@ -885,6 +887,14 @@ public partial class PathExecutor
 
                             Logger.LogWarning("疑似卡死，尝试脱离...");
 
+                            if (CanGuardBeforeRecovery(PartyConfig, waypoint.MoveMode,
+                                    DateTime.UtcNow - _elementalSkillLastUseTime))
+                            {
+                                ct.ThrowIfCancellationRequested();
+                                await UseElementalSkill();
+                                _elementalSkillLastUseTime = DateTime.UtcNow;
+                            }
+
                             //调用脱困代码，由TrapEscaper接管移动
                             await _trapEscaper.RotateAndMove();
                             await _trapEscaper.MoveTo(waypoint);
@@ -1044,6 +1054,12 @@ public partial class PathExecutor
         // 抬起w键
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
     }
+
+    internal static bool CanGuardBeforeRecovery(PathingPartyConfig config, string? mode, TimeSpan elapsed) =>
+        config.Enabled && config.GuardianOnStuck && mode == MoveModeEnum.Walk.Code &&
+        config.GuardianAvatarIndex is "1" or "2" or "3" or "4" &&
+        double.TryParse(config.GuardianElementalSkillSecondInterval, out var seconds) &&
+        double.IsFinite(seconds) && seconds >= 1 && elapsed.TotalSeconds > seconds;
 
     private async Task UseElementalSkill()
     {
@@ -1440,11 +1456,16 @@ public partial class PathExecutor
         }
     }
 
+    internal sealed class RouteGoalReached() : HandledException("达成结束条件，结束地图追踪");
+
+    internal static bool ReachedEnd(HandledException end, int completedSegments, int segmentIndex) =>
+        end is RouteGoalReached && completedSegments == segmentIndex;
+
     private void EndJudgment(ImageRegion ra)
     {
         if (EndAction != null && EndAction(ra))
         {
-            throw new HandledException("达成结束条件，结束地图追踪");
+            throw new RouteGoalReached();
         }
     }
 }

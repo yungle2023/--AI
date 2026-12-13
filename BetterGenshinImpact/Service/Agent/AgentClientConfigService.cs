@@ -158,7 +158,7 @@ public sealed class AgentClientConfigService
             BuildProfile(
                 DshId,
                 "DeepSeek Harness (DSH)",
-                "更新桌面配置中的 bettergi_modular，保留原版 BetterGI 与其他插件。写入后请重启 DSH。",
+                "仅更新 DSH 桌面会话的 bettergi_modular，保留原版。游戏日常插件使用独立配置。重启 DSH 后向新会话粘贴新版接手指令。",
                 AgentClientConfigFormat.DshYaml,
                 dshPath,
                 bridgePath),

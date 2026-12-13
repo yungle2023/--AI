@@ -171,6 +171,11 @@ internal sealed partial class AgentRequestHandler
 
                 switch (operation)
                 {
+                    case AgentOperations.InspectTask:
+                        if (_configService is null) throw new PlanException("not_ready", "BetterGI 配置服务尚未就绪。");
+                        var (snapshot, revisionAtInspection) = _configService.CaptureFrozenConfig();
+                        return InstanceIpcEnvelope.Response(request, _plans.InspectTask(
+                            ReadString("groupName"), snapshot, revisionAtInspection, _isTaskBusy()));
                     case AgentOperations.ListLocalAssets:
                         var assetKind = ReadString("kind");
                         var offset = ReadNumber("offset", "invalid_asset_page", 0);
@@ -192,8 +197,17 @@ internal sealed partial class AgentRequestHandler
                             return new LocalGroupProject(ReadString("kind", source: project),
                                 ReadString("assetRef", source: project), (int)repeat);
                         }).ToArray();
+                        GroupGuardian? guardian = null;
+                        if (data["guardian"] is { Type: not JTokenType.Null } value)
+                        {
+                            if (value is not JObject g || g["hold"]?.Type != JTokenType.Boolean ||
+                                g["onStuck"]?.Type != JTokenType.Boolean || g.Count != 4)
+                                throw new PlanException("invalid_guardian", "生存位需提供 slot、intervalSeconds、hold 和 onStuck。");
+                            guardian = new(ReadNumber("slot", "invalid_guardian", source: g),
+                                ReadNumber("intervalSeconds", "invalid_guardian", source: g), (bool)g["hold"]!, (bool)g["onStuck"]!);
+                        }
                         return InstanceIpcEnvelope.Response(request,
-                            _plans.CreateScriptGroup(ReadString("name"), projects, ReadString("strategyRef")));
+                            _plans.CreateScriptGroup(ReadString("name"), projects, ReadString("strategyRef"), guardian));
                     case AgentOperations.ListPlanTemplates:
                         var catalog = _plans.Catalog();
                         return InstanceIpcEnvelope.Response(request, new

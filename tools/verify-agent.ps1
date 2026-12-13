@@ -46,16 +46,40 @@ function Invoke-McpSession {
         $utf8Writer.WriteLine('{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_capabilities","arguments":{}}}')
         $capsLine = $proc.StandardOutput.ReadLine()
 
+        $topics = @('index', 'capabilities', 'first-run', 'settings', 'handoff', 'accounts', 'daily',
+            'routes', 'combat', 'resin', 'tcg', 'inventory', 'scripts', 'troubleshooting', 'experience')
+        $requestId = 4
+        foreach ($topic in ($topics + @('../manifest'))) {
+            $requestId++
+            $request = @{ jsonrpc = '2.0'; id = $requestId; method = 'tools/call'
+                params = @{ name = 'read_guide'; arguments = @{ topic = $topic } } }
+            $utf8Writer.WriteLine(($request | ConvertTo-Json -Depth 5 -Compress))
+            $answer = ($proc.StandardOutput.ReadLine() | ConvertFrom-Json).result.content[0].text
+            if ($topic -eq '../manifest') {
+                if ($answer -notlike 'unknown_topic*') { throw 'read_guide 未拒绝路径参数' }
+            } elseif (!(Test-Path -LiteralPath (Join-Path $InstallRoot 'BetterGI.exe'))) {
+                if ($answer -notlike 'guide_unavailable*') { throw '空目录不应返回其他安装的指南' }
+            } else {
+                $file = if ($topic -eq 'index') { 'SKILL.md' } else { "references/$topic.md" }
+                $guide = Join-Path $InstallRoot "Automation/skills/bettergi-dispatch/$file"
+                if (!$answer -or $answer -cne [IO.File]::ReadAllText($guide)) { throw "随包指南读取不一致 $topic" }
+            }
+        }
+
         $utf8Writer.Close()
         [void]$proc.WaitForExit(3000)
 
         $initObj = $initLine | ConvertFrom-Json
+        if ($initObj.result.instructions -notmatch 'bettergi_modular' -or $initObj.result.instructions -notmatch 'read_guide') {
+            throw 'MCP 握手缺少新版接入说明'
+        }
         $toolsObj = $toolsLine | ConvertFrom-Json
         $instObj = (($instanceLine | ConvertFrom-Json).result.content[0].text) | ConvertFrom-Json
         $capsObj = (($capsLine | ConvertFrom-Json).result.content[0].text) | ConvertFrom-Json
 
         return [ordered]@{
             serverInfo = $initObj.result.serverInfo
+            guideCount = $topics.Count
             tools = @($toolsObj.result.tools | ForEach-Object { $_.name })
             instance = $instObj
             capabilitiesState = $capsObj.state
@@ -86,7 +110,7 @@ try {
 
     foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting', 'start_app', 'start_game', 'submit_run', 'get_run', 'stop_run',
         'list_plan_templates', 'get_plan', 'import_plan', 'save_plan', 'preflight_plan', 'submit_plan', 'list_runs',
-        'verify_account', 'switch_account', 'submit_plan_batch', 'list_local_assets', 'create_script_group',
+        'verify_account', 'switch_account', 'submit_plan_batch', 'list_local_assets', 'create_script_group', 'inspect_task', 'read_guide',
         'scan_inventory', 'ingest_inventory_snapshot', 'get_inventory_snapshot', 'get_goals', 'save_goals') {
         if ($installedOffline.tools -notcontains $requiredTool) {
             throw "随包桥接缺少预期 MCP 工具：$requiredTool"
@@ -104,6 +128,7 @@ try {
         serverName = $installedOffline.serverInfo.name
         serverVersion = $installedOffline.serverInfo.version
         registeredTools = $installedOffline.tools
+        verifiedGuides = $installedOffline.guideCount
         notInstalledCheck = $notInstalled.instance.state
         installedNotRunningCheck = [ordered]@{
             state = $installedOffline.instance.state

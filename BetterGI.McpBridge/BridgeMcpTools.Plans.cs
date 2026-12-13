@@ -17,6 +17,11 @@ public sealed partial class BridgeMcpTools
     public Task<string> ListPlanTemplatesAsync(CancellationToken ct) =>
         SendPlanAsync(AgentOperations.ListPlanTemplates, new { }, ct);
 
+    [McpServerTool(Name = "inspect_task", ReadOnly = true)]
+    [Description("只读检查本体忙闲、权限、窗口、前台、截图器和全局拾取。可传 groupName 检查已保存配置组的启用项目、路线、拾取及生存位来源。不会启动任务、验号或修改配置。")]
+    public Task<string> InspectTaskAsync(string? groupName = null, CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.InspectTask, new { groupName }, ct);
+
     [McpServerTool(Name = "list_local_assets", ReadOnly = true)]
     [Description("分页查询本机 BetterGI 已安装的路线（route）、JS 脚本（js）或战斗策略（strategy），返回可用于组装配置组的 assetRef。")]
     public Task<string> ListLocalAssetsAsync(string kind, string? query = null, int offset = 0, int limit = 50,
@@ -29,9 +34,12 @@ public sealed partial class BridgeMcpTools
         [Description("有序数组，每项包含 kind（route 或 js）、assetRef 及可选 repeatCount（默认 1）。")]
         JsonElement projects,
         [Description("可选。目录发现返回的本机战斗策略引用，应用到该配置组的地图追踪战斗设置。")]
-        string? strategyRef = null, CancellationToken ct = default) =>
+        string? strategyRef = null,
+        [Description("新建纯路线组可选生存位，按已核实的队伍传 {slot:1到4,intervalSeconds:正整数,hold:布尔值,onStuck:布尔值}。不会修改现有组。")]
+        JsonElement? guardian = null, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.CreateScriptGroup,
-            new { name, projects = ReadJsonToken(projects), strategyRef }, ct);
+            new { name, projects = ReadJsonToken(projects), strategyRef,
+                guardian = guardian.HasValue ? ReadJsonToken(guardian.Value) : null }, ct);
 
     [McpServerTool(Name = "get_plan", ReadOnly = true)]
     [Description("读取 UID 和日期对应的计划、planRevision 及支持的步骤参数。省略 UID 时列出全部已登记账号。")]

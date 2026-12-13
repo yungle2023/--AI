@@ -41,7 +41,12 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 2. 新增 `agent.*` 操作或在响应 DTO 中新增可选字段，**不升** `apiVersion`；
 3. 修改或移除既有字段语义、改变既有操作契约时，才递增 `apiVersion`。
 
-### 已实现操作（24 项 IPC 操作 / 26 项 MCP 工具）
+### 已实现操作（25 项 IPC 操作 / 28 项 MCP 工具）
+
+按[接手验收案例](dispatch-acceptance.md)独立验证 AI 决策。玩家可在“连接 AI”复制接手指令，在已注册对应服务的新对话中检查渠道和安装目录。DSH 桌面配置不影响游戏日常插件的独立运行环境。
+
+- 桥接在 MCP 初始化时说明渠道、接手方法与结果边界。`read_guide(topic = "index")` 只读本安装的技能入口及 14 份白名单主题，不要求本体运行，不接受文件路径。旧安装缺少工具时按实际目录降级。
+- `inspect_task(groupName?)` 经 `agent.inspectTask` 只读本体配置快照、忙闲、权限、窗口与截图器。给定组名时按计划同源逻辑加载已保存组并校验资产，返回启用项目和原生路线的拾取及生存位来源。动态匹配时不猜队伍，未绑定时前台未知。它不执行验号，也不替代 `preflight_plan`。
 - `agent.hello`：返回渠道标识、安装目录、用户目录、产品版本、PID、Session、管道名、启动时间、`apiVersion`、`ready`、`busy`、`agentEnabled`、`allowWrite`、`allowExecute`、`configRevision` 及支持的操作列表（MCP 工具：`get_instance`）。
 - `agent.capabilities`：动态从程序集 `ISoloTask`、`ITaskTrigger` 与 `AllConfig` 配置节生成能力清单，并标注当前允许投递的白名单独立任务（`runnable=true` / `runnableTasks`，MCP 工具：`list_capabilities`）。
 - `agent.getSetting` / `agent.setSetting`：分别通过 MCP 工具 `get_setting` 和 `set_setting` 提供白名单可逆设置读写（受 `AllowWrite` 控制）。
@@ -124,7 +129,7 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 
 - `list_local_assets(kind, query?, offset?, limit?)` 按 `route`、`js` 或 `strategy` 查询当前安装的用户目录。搜索匹配相对引用或显示名称，结果按引用排序。每页默认 50 项，最多 100 项，有下一页时返回 `nextOffset`。
 - 路线的 `assetRef` 是相对于 `User/AutoPathing` 的 JSON 路径，JS 脚本引用是 `User/JsScript` 下的项目文件夹名，战斗策略引用是相对于 `User/AutoFight` 的无扩展名路径。同名策略按原生规则优先使用 JSON。
-- `create_script_group(name, projects, strategyRef?)` 接收 1 至 100 个有序项目。每项包含 `kind`（`route` 或 `js`）、`assetRef` 和可选的 `repeatCount`（默认 1）。可选的 `strategyRef` 写入该组原生的地图追踪战斗设置。
+- `create_script_group(name, projects, strategyRef?, guardian?)` 接收 1 至 100 个有序项目。每项包含 `kind`（`route` 或 `js`）、`assetRef` 和可选的 `repeatCount`（默认 1）。可选的 `strategyRef` 写入该组原生的地图追踪战斗设置。新建纯路线组可选 `guardian`，完整提供 `slot`（1–4）、`intervalSeconds`（正整数）、`hold` 和 `onStuck`（布尔值）。旧组默认不在步行脱困前尝试战技。
 - 通过静态预检后，配置组才保存到 `User/ScriptGroup`，已打开的调度器同步加入新组。同名返回 `script_group_exists`。若创建请求超时，用 `list_plan_templates` 查询该组是否已保存。创建完成后可在调度器中编辑，也可用返回的 `entry` 通过独立的 `save_plan` 加入指定账号计划。
 
 ## 单账号核验与切换

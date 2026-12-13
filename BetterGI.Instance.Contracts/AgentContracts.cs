@@ -18,6 +18,7 @@ public static class AgentOperations
 
     public const string ListPlanTemplates = "agent.listPlanTemplates";
     public const string ListLocalAssets = "agent.listLocalAssets";
+    public const string InspectTask = "agent.inspectTask";
     public const string CreateScriptGroup = "agent.createScriptGroup";
     public const string GetPlan = "agent.getPlan";
     public const string ImportPlan = "agent.importPlan";
@@ -45,6 +46,7 @@ public static class AgentOperations
         StopRun,
         ListPlanTemplates,
         ListLocalAssets,
+        InspectTask,
         CreateScriptGroup,
         GetPlan,
         ImportPlan,

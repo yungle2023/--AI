@@ -230,6 +230,9 @@
                 </ui:CardControl.Header>
                 <StackPanel Orientation="Horizontal">
                     <ui:Button Margin="0,0,8,0"
+                               Command="{Binding CopyDispatchPromptCommand}"
+                               Content="{i18n:T 复制新版接手指令}" />
+                    <ui:Button Margin="0,0,8,0"
                                Command="{Binding CopySkillPathCommand}"
                                Content="{i18n:T 复制技能路径}" />
                     <ui:Button Command="{Binding OpenAutomationFolderCommand}"

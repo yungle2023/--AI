@@ -11,6 +11,7 @@ namespace BetterGenshinImpact.Service.Agent;
 internal sealed record LocalPlanAsset(string AssetRef, string DisplayName, string? Format = null, string? Version = null);
 internal sealed record LocalAssetPage(string Kind, LocalPlanAsset[] Items, int? NextOffset);
 internal sealed record LocalGroupProject(string? Kind, string? AssetRef, int RepeatCount);
+internal sealed record GroupGuardian(long Slot, long IntervalSeconds, bool Hold, bool OnStuck);
 internal sealed record CreatedScriptGroup(AgentPlanEntry Entry, int ProjectCount, string? StrategyRef);
 
 public sealed partial class PlanService
@@ -77,7 +78,8 @@ public sealed partial class PlanService
         }
     }
 
-    internal CreatedScriptGroup CreateScriptGroup(string? name, LocalGroupProject[] projects, string? strategyRef)
+    internal CreatedScriptGroup CreateScriptGroup(string? name, LocalGroupProject[] projects, string? strategyRef,
+        GroupGuardian? guardian = null)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > 80 || name.Any(char.IsControl))
             throw new PlanException("invalid_group_name", "配置组名称须为 1 至 80 个字符。");
@@ -88,6 +90,18 @@ public sealed partial class PlanService
             if (File.Exists(target)) throw GroupExists(name);
 
             group = new ScriptGroup { Name = name };
+            if (guardian is not null)
+            {
+                if (guardian.Slot is < 1 or > 4 || guardian.IntervalSeconds is < 1 or > int.MaxValue ||
+                    projects.Any(p => p.Kind != RouteAsset))
+                    throw new PlanException("invalid_guardian", "生存位只适用于纯路线组，请使用 1 至 4 号位和正整数战技间隔。");
+                var pathing = group.Config.PathingConfig;
+                pathing.Enabled = true;
+                pathing.GuardianAvatarIndex = guardian.Slot.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                pathing.GuardianElementalSkillSecondInterval = guardian.IntervalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                pathing.GuardianElementalSkillLongPress = guardian.Hold;
+                pathing.GuardianOnStuck = guardian.OnStuck;
+            }
             foreach (var item in projects)
             {
                 var project = BuildLocalProject(item);

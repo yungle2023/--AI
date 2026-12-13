@@ -40,6 +40,9 @@ internal static class Program
         builder.Services
             .AddMcpServer(options =>
             {
+                options.ServerInstructions = "本服务仅控制 BetterGI 模块化新版 bettergi_modular。查询用法可直接 read_guide(topic)，无需启动。"
+                    + "操作前用 get_instance 核对 channel=modular 和安装目录，按需 inspect_task。不要混用原版 bgi_*、旧开发版或外部脚本。"
+                    + "规划、保存和执行分开。已提交先按 runId 查 get_run，流程结束不能证明收益到账。";
                 options.ServerInfo = new()
                 {
                     Name = BetterGiChannel.McpServerName,

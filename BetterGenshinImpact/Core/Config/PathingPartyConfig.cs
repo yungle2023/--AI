@@ -61,6 +61,9 @@ public partial class PathingPartyConfig : ObservableObject
     [ObservableProperty]
     private bool _guardianElementalSkillLongPress = false;
 
+    [ObservableProperty]
+    private bool _guardianOnStuck = false;
+
     // // normal_attack 配置几号位
     // [ObservableProperty]
     // private string _normalAttackAvatarIndex = string.Empty;

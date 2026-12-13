@@ -237,6 +237,9 @@
                                          OffContent="{i18n:T 短按}"
                                          OnContent="{i18n:T 长按}" />
                     </Grid>
+                    <ui:ToggleSwitch Margin="16,4,16,8"
+                                     Content="{i18n:T 步行卡住时在脱困前尝试生存位战技}"
+                                     IsChecked="{Binding PathingConfig.GuardianOnStuck}" />
                     <Grid Margin="16">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
