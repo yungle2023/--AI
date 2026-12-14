@@ -133,33 +133,29 @@
                         <ui:TextBlock FontTypography="Body"
                                       Text="{i18n:T 生成并写入 AI 客户端配置}" />
                         <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                      Text="{i18n:T 根据当前实际安装位置自动生成配置，写入时仅更新 bettergi_modular 项并自动备份原文件}"
+                                      Text="{i18n:T 需在本机 Windows 运行 stdio。仅直接写入时自动备份已有配置。}"
                                       TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardExpander.Header>
 
                 <StackPanel>
-                    <Grid Margin="0,0,0,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <ComboBox Grid.Column="0"
+                    <ComboBox Margin="0,0,0,8" HorizontalAlignment="Stretch"
                                   DisplayMemberPath="DisplayName"
                                   ItemsSource="{Binding ClientProfiles}"
                                   SelectedItem="{Binding SelectedClientProfile, Mode=TwoWay}" />
-                        <ui:Button Grid.Column="1"
-                                   Margin="8,0,0,0"
+                    <WrapPanel>
+                        <ui:Button Margin="0,0,8,8"
                                    Command="{Binding CopyConfigSnippetCommand}"
                                    Content="{i18n:T 复制配置片段}" />
-                        <ui:Button Grid.Column="2"
-                                   Margin="8,0,0,0"
+                        <ui:Button Margin="0,0,8,8"
+                                   Command="{Binding CopyBridgePathCommand}"
+                                   Content="{i18n:T 复制命令路径}" />
+                        <ui:Button Margin="0,0,8,8"
                                    Appearance="Primary"
                                    Command="{Binding ApplyConfigToClientCommand}"
                                    Content="{i18n:T 一键写入客户端}"
                                    IsEnabled="{Binding CanWriteSelectedClient}" />
-                    </Grid>
+                    </WrapPanel>
 
                     <ui:TextBlock Margin="0,0,0,8"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
@@ -189,7 +185,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center">
                             <ui:TextBlock FontTypography="Body"
-                                          Text="{i18n:T 连接测试}" />
+                                          Text="{i18n:T 本机桥接自检}" />
                             <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                           Text="{Binding SelfTestSummary}"
                                           TextWrapping="Wrap" />
@@ -218,27 +214,26 @@
             </ui:CardExpander>
 
             <!--  4. 随包技能目录  -->
-            <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon FolderZip24}">
-                <ui:CardControl.Header>
-                    <StackPanel>
-                        <ui:TextBlock FontTypography="Body"
-                                      Text="{i18n:T 随包 AI 使用技能（Agent Skill）}" />
-                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                      Text="{Binding SkillsDirectoryPath}"
-                                      TextWrapping="Wrap" />
-                    </StackPanel>
-                </ui:CardControl.Header>
-                <StackPanel Orientation="Horizontal">
-                    <ui:Button Margin="0,0,8,0"
-                               Command="{Binding CopyDispatchPromptCommand}"
-                               Content="{i18n:T 复制新版接手指令}" />
-                    <ui:Button Margin="0,0,8,0"
-                               Command="{Binding CopySkillPathCommand}"
-                               Content="{i18n:T 复制技能路径}" />
-                    <ui:Button Command="{Binding OpenAutomationFolderCommand}"
-                               Content="{i18n:T 打开随包目录}" />
+            <ui:CardExpander Margin="0,0,0,12" Icon="{ui:SymbolIcon FolderZip24}"
+                             ContentPadding="16" IsExpanded="True"
+                             Header="{i18n:T 客户端验收与可选技能}">
+                <StackPanel>
+                    <ui:TextBlock TextWrapping="Wrap"
+                                  Text="{i18n:T 本机自检无法确认客户端已加载工具。刷新客户端，在新会话粘贴接手指令，查看原生工具调用记录。}" />
+                    <ui:Button Margin="0,8,0,16" Appearance="Primary"
+                               Command="{Binding CopyDispatchPromptCommand}" Content="{i18n:T 复制新版接手指令}" />
+                    <ui:TextBlock TextWrapping="Wrap" Text="{Binding SelectedClientProfile.SkillHint}" />
+                    <ui:TextBlock TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}"
+                                  Text="{i18n:T 技能入口通过 read_guide 读取当前版本指引。无需覆盖已有技能，也可直接使用 MCP。}" />
+                    <WrapPanel Margin="0,8,0,0">
+                        <ui:Button Margin="0,0,8,8" Command="{Binding ExportSkillCommand}" Content="{i18n:T 导出技能 ZIP}" />
+                        <ui:Button Margin="0,0,8,8" Command="{Binding CopySkillPathCommand}" Content="{i18n:T 复制技能路径}" />
+                        <ui:Button Margin="0,0,8,8" Command="{Binding OpenAutomationFolderCommand}" Content="{i18n:T 打开随包目录}" />
+                    </WrapPanel>
+                    <ui:TextBlock TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{Binding SkillsDirectoryPath}" />
                 </StackPanel>
-            </ui:CardControl>
+            </ui:CardExpander>
         </StackPanel>
     </ScrollViewer>
 </Page>

@@ -241,6 +241,7 @@
 		<None Update="User\I18n\**">
 		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
+		<EmbeddedResource Include="Automation\client-skill\bettergi-dispatch\SKILL.md" LogicalName="BetterGI.ClientSkill.md" />
 		<None Update="Automation\skills\**">
 		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		  <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

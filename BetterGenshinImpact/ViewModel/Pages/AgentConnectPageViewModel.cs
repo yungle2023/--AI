@@ -76,7 +76,7 @@ public partial class AgentConnectPageViewModel : ViewModel
     private bool _isTestingConnection;
 
     [ObservableProperty]
-    private string _selfTestSummary = "点击右侧「测试连接」，将实际拉起随包桥接进程验证 MCP 握手与本机管道通信。";
+    private string _selfTestSummary = "验证随包桥接、主程序和技能入口。客户端需另开新会话验收。";
 
     [ObservableProperty]
     private string _selfTestDetail = string.Empty;
@@ -181,13 +181,13 @@ public partial class AgentConnectPageViewModel : ViewModel
 
         if (!value.CanWriteDirectly)
         {
-            ClientTargetStatusText = value.Description;
+            ClientTargetStatusText = "手动接入 · " + value.Description;
         }
         else
         {
-            var detectLabel = value.IsClientDetected ? "已检测到客户端目录" : "未检测到默认目录（写入时将自动创建）";
-            var bindLabel = value.IsConfiguredForCurrentInstall ? "已指向当前安装目录" : "尚未绑定当前安装目录";
-            ClientTargetStatusText = $"{detectLabel} · {bindLabel}\n目标文件：{value.ConfigFilePath}";
+            var detectLabel = value.IsClientDetected ? "已找到配置目录" : "写入时将创建配置目录";
+            var bindLabel = value.IsConfiguredForCurrentInstall ? "命令指向当前安装" : "未确认命令指向当前安装";
+            ClientTargetStatusText = $"{value.Description}\n{detectLabel} · {bindLabel}\n目标文件：{value.ConfigFilePath}";
         }
     }
 
@@ -225,7 +225,7 @@ public partial class AgentConnectPageViewModel : ViewModel
         Clipboard.SetDataObject(GeneratedConfigSnippet);
         _snackbarService.Show(
             "已复制配置片段",
-            "请粘贴到对应 AI 客户端的本机 MCP 配置中，重启或刷新客户端即可生效。",
+            "按页面提示完成注册，再刷新客户端并用新会话验收。",
             ControlAppearance.Success,
             null,
             TimeSpan.FromSeconds(3));
@@ -275,7 +275,7 @@ public partial class AgentConnectPageViewModel : ViewModel
             SelfTestDetail = result.DetailText;
 
             _snackbarService.Show(
-                result.Success ? "AI 连接测试通过" : "AI 连接测试未通过",
+                result.Success ? "本机桥接自检通过" : "本机桥接自检未通过",
                 result.Summary,
                 result.Success ? ControlAppearance.Success : ControlAppearance.Caution,
                 null,
@@ -290,13 +290,41 @@ public partial class AgentConnectPageViewModel : ViewModel
     [RelayCommand]
     private void CopyDispatchPrompt()
     {
-        Clipboard.SetDataObject($"请只使用 {BetterGiChannel.McpServerName} 控制模块化新版 BetterGI。"
-            + $"先用 get_instance 确认 channel=modular、installRoot 为「{InstallRootPath}」。"
-            + "若连接不符，请报告并停止，不切换到原版、旧开发版或外部脚本。"
-            + "用 read_guide(topic=\"index\") 获取操作指引，再只读相关主题。"
-            + "本次只检查连接，不启动软件或游戏，不修改配置，不提交任务。");
+        Clipboard.SetDataObject(_clientConfigService.BuildConnectionPrompt());
         _snackbarService.Show("已复制新版接手指令", "请粘贴到已连接本机 MCP 的新会话中。",
             ControlAppearance.Info, null, TimeSpan.FromSeconds(3));
+    }
+
+    [RelayCommand]
+    private void CopyBridgePath()
+    {
+        Clipboard.SetDataObject(BridgeExecutablePath);
+        _snackbarService.Show("已复制命令路径", BridgeExecutablePath, ControlAppearance.Info, null, TimeSpan.FromSeconds(3));
+    }
+
+    [RelayCommand]
+    private async Task ExportSkillAsync()
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            FileName = "bettergi-dispatch.zip",
+            Filter = "ZIP (*.zip)|*.zip",
+            DefaultExt = ".zip"
+        };
+        if (dialog.ShowDialog() != true) return;
+
+        try
+        {
+            using var data = new MemoryStream();
+            AgentClientConfigService.ExportSkill(data);
+            File.WriteAllBytes(dialog.FileName, data.ToArray());
+            _snackbarService.Show("技能入口已导出", "请按所选客户端的说明导入，再用新会话验收。",
+                ControlAppearance.Success, null, TimeSpan.FromSeconds(4));
+        }
+        catch (Exception ex)
+        {
+            await ThemedMessageBox.ErrorAsync($"导出技能入口失败：{ex.Message}");
+        }
     }
 
     [RelayCommand]

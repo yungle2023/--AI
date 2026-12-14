@@ -19,7 +19,10 @@ public enum AgentClientConfigFormat
 {
     McpJson,
     CodexToml,
-    DshYaml
+    DshYaml,
+    StdioCommand,
+    PowerShell,
+    HermesYaml
 }
 
 public sealed class AgentClientProfile
@@ -29,6 +32,8 @@ public sealed class AgentClientProfile
     public string DisplayName { get; init; } = string.Empty;
 
     public string Description { get; init; } = string.Empty;
+
+    public string SkillHint { get; init; } = string.Empty;
 
     public AgentClientConfigFormat Format { get; init; }
 
@@ -78,8 +83,14 @@ public sealed class AgentSelfTestResult
 /// <summary>
 /// 负责按当前实际安装位置生成主流外部 AI 客户端的本机 MCP 配置、执行非破坏式合并写入，并拉起随包桥接做真实链路自检。
 /// </summary>
-public sealed class AgentClientConfigService
+public sealed partial class AgentClientConfigService
 {
+    public const string DoubaoId = "doubao";
+    public const string WorkBuddyId = "workbuddy";
+    public const string OpenClawId = "openclaw";
+    public const string ClaudeCodeId = "claude_code";
+    public const string AntigravityGlobalId = "antigravity_global";
+    public const string HermesId = "hermes";
     public const string ClaudeDesktopId = "claude_desktop";
     public const string CursorId = "cursor";
     public const string AntigravityId = "antigravity";
@@ -122,7 +133,8 @@ public sealed class AgentClientConfigService
         var claudePath = Path.Combine(appData, "Claude", "claude_desktop_config.json");
         var cursorPath = Path.Combine(userProfile, ".cursor", "mcp.json");
         var antigravityPath = Path.Combine(userProfile, ".gemini", "antigravity", "mcp_config.json");
-        var codexPath = Path.Combine(userProfile, ".codex", "config.toml");
+        var geminiConfig = Path.Combine(userProfile, ".gemini", "config");
+        var codexPath = Path.Combine(ClientHome("CODEX_HOME", ".codex"), "config.toml");
         var dshPath = Path.Combine(userProfile, ".dsh", "profiles", "desktop", "cordis.patch.yml");
 
         return
@@ -134,6 +146,33 @@ public sealed class AgentClientConfigService
                 AgentClientConfigFormat.McpJson,
                 claudePath,
                 bridgePath),
+            Manual(DoubaoId, "豆包 · 电脑端", AgentClientConfigFormat.StdioCommand,
+                "在使用本地电脑的工作会话中检查自定义连接器。选 STDIO，名称填 bettergi_modular，将下方路径原样粘贴到命令框，参数和环境变量留空。保存并在会话中启用。仅支持网址时无法连接。"),
+            Manual(WorkBuddyId, "腾讯 WorkBuddy", AgentClientConfigFormat.McpJson,
+                "在连接器中添加自定义 MCP。支持 JSON 时合并下方服务；若为 STDIO 表单，名称填 bettergi_modular，点击「复制命令路径」填写命令，参数留空。仅支持远程服务时无法连接。"),
+            BuildProfile(
+                DshId, "DeepSeek Harness (DSH)",
+                "仅更新 DSH 桌面会话。游戏日常插件独立配置，普通 DeepSeek 网页聊天无法直接使用此本地服务。",
+                AgentClientConfigFormat.DshYaml, dshPath, bridgePath),
+            Manual(OpenClawId, "OpenClaw（小龙虾）", AgentClientConfigFormat.PowerShell,
+                "在运行本机网关的 Windows 用户下用 PowerShell 注册并探测。若已有同名服务，先核对原配置。确认当前智能体允许调用该服务。",
+                Path.Combine(ClientHome("OPENCLAW_STATE_DIR", ".openclaw"), "skills")),
+            Manual(ClaudeCodeId, "Claude Code", AgentClientConfigFormat.PowerShell,
+                "在 Windows PowerShell 运行下方 Claude Code 用户级注册命令，再用 /mcp 检查。已有同名服务时先核对，避免重复添加。",
+                Path.Combine(ClientHome("CLAUDE_CONFIG_DIR", ".claude"), "skills")),
+            BuildProfile(
+                CodexId, "OpenAI Codex · 桌面端 / CLI",
+                "写入当前 Codex 用户配置。若工作区使用其他配置目录，请在实际生效的配置中合并。",
+                AgentClientConfigFormat.CodexToml, codexPath, bridgePath,
+                Path.Combine(userProfile, ".agents", "skills")),
+            BuildProfile(
+                AntigravityGlobalId, "Google Antigravity · 全局",
+                "请先在 MCP 管理页核对实际配置路径。旧版路径有独立入口，两者无需重复写入。",
+                AgentClientConfigFormat.McpJson, Path.Combine(geminiConfig, "mcp_config.json"), bridgePath,
+                Path.Combine(geminiConfig, "skills")),
+            Manual(HermesId, "Hermes Agent", AgentClientConfigFormat.HermesYaml,
+                $"将下方 YAML 合并到当前配置（默认 {Path.Combine(ClientHome("HERMES_HOME", ".hermes"), "config.yaml")}）。已有 mcp_servers 时只合并 bettergi_modular 子项，保留其他服务。",
+                Path.Combine(ClientHome("HERMES_HOME", ".hermes"), "skills")),
             BuildProfile(
                 CursorId,
                 "Cursor",
@@ -143,41 +182,32 @@ public sealed class AgentClientConfigService
                 bridgePath),
             BuildProfile(
                 AntigravityId,
-                "Antigravity",
-                "写入 %USERPROFILE%\\.gemini\\antigravity\\mcp_config.json（保留已有其他 MCP 服务）",
+                "Google Antigravity · 旧版",
+                "仅用于仍读取旧路径的版本。新版请选全局入口。",
                 AgentClientConfigFormat.McpJson,
                 antigravityPath,
                 bridgePath),
-            BuildProfile(
-                CodexId,
-                "OpenAI Codex CLI",
-                "写入 %USERPROFILE%\\.codex\\config.toml 的 [mcp_servers.bettergi_modular] 节",
-                AgentClientConfigFormat.CodexToml,
-                codexPath,
-                bridgePath),
-            BuildProfile(
-                DshId,
-                "DeepSeek Harness (DSH)",
-                "仅更新 DSH 桌面会话的 bettergi_modular，保留原版。游戏日常插件使用独立配置。重启 DSH 后向新会话粘贴新版接手指令。",
-                AgentClientConfigFormat.DshYaml,
-                dshPath,
-                bridgePath),
-            new AgentClientProfile
-            {
-                Id = GenericJsonId,
-                DisplayName = "通用标准 MCP JSON（手动粘贴）",
-                Description = "适用于 Cherry Studio、Windsurf、Cline 等支持标准 mcpServers JSON 的客户端",
-                Format = AgentClientConfigFormat.McpJson,
-                ConfigFilePath = null,
-                IsClientDetected = true,
-                IsConfiguredForCurrentInstall = false
-            }
+            Manual(GenericJsonId, "通用标准 MCP JSON", AgentClientConfigFormat.McpJson,
+                "适用于支持本机 stdio 和 mcpServers 的其他客户端。只合并 bettergi_modular，保留已有服务。")
         ];
     }
 
     public string GenerateSnippet(string profileId, string? installRootOverride = null)
     {
         var bridgePath = GetBridgeExecutablePath(installRootOverride);
+        var quotedPath = "'" + bridgePath.Replace("'", "''") + "'";
+        var name = BetterGiChannel.McpServerName;
+        switch (profileId.ToLowerInvariant())
+        {
+            case DoubaoId:
+                return bridgePath;
+            case OpenClawId:
+                return $"openclaw mcp add {name} --command {quotedPath}{Environment.NewLine}openclaw mcp doctor {name} --probe";
+            case ClaudeCodeId:
+                return $"claude mcp add --transport stdio --scope user {name} -- {quotedPath}";
+            case HermesId:
+                return $"mcp_servers:\n  {name}:\n    command: {quotedPath}\n    args: []\n";
+        }
         if (string.Equals(profileId, CodexId, StringComparison.OrdinalIgnoreCase))
         {
             return BuildCodexTomlBlock(bridgePath);
@@ -205,23 +235,28 @@ public sealed class AgentClientConfigService
             var parsed = JToken.Parse(existingJson, new JsonLoadSettings
             {
                 CommentHandling = CommentHandling.Ignore,
+                DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error,
                 LineInfoHandling = LineInfoHandling.Ignore
             });
             root = parsed as JObject
                    ?? throw new InvalidDataException("现有客户端配置文件根节点不是 JSON 对象，已取消修改以避免破坏原配置。");
         }
 
-        if (root["mcpServers"] is not JObject mcpServers)
+        if (root["mcpServers"] is not (null or JObject))
         {
-            mcpServers = new JObject();
-            root["mcpServers"] = mcpServers;
+            throw new InvalidDataException("现有 mcpServers 结构异常，已取消写入。");
         }
 
-        mcpServers[BetterGiChannel.McpServerName] = new JObject
+        var mcpServers = (JObject)(root["mcpServers"] ??= new JObject());
+        var previous = mcpServers[BetterGiChannel.McpServerName];
+        if (previous is not (null or JObject) || previous?["url"] != null || previous?["serverUrl"] != null
+            || (previous?["type"] is { } type && !string.Equals(type.ToString(), "stdio", StringComparison.OrdinalIgnoreCase)))
         {
-            ["command"] = fullBridgePath,
-            ["args"] = new JArray()
-        };
+            throw new InvalidDataException("已存在同名的非本地服务或无效配置，请先核对客户端设置。");
+        }
+        var server = (JObject)(mcpServers[BetterGiChannel.McpServerName] ??= new JObject());
+        server["command"] = fullBridgePath;
+        server["args"] = new JArray();
 
         return root.ToString(Formatting.Indented) + Environment.NewLine;
     }
@@ -380,12 +415,12 @@ public sealed class AgentClientConfigService
             ? Path.GetFullPath(targetPathOverride)
             : profile.ConfigFilePath;
 
-        if (string.IsNullOrWhiteSpace(targetPath))
+        if (!profile.CanWriteDirectly || string.IsNullOrWhiteSpace(targetPath))
         {
             return new AgentConfigWriteResult
             {
                 Success = false,
-                Message = "该选项为通用手动粘贴模板，请点击「复制配置片段」粘贴到对应客户端。"
+                Message = "该客户端需要手动接入，请按页面说明使用配置片段。"
             };
         }
 
@@ -525,6 +560,11 @@ public sealed class AgentClientConfigService
             await proc.StandardInput.FlushAsync();
             var capsLine = await ReadResponseLineAsync(proc.StandardOutput, 3, timeoutCts.Token).ConfigureAwait(false);
 
+            await proc.StandardInput.WriteLineAsync(
+                """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_guide","arguments":{"topic":"index"}}}""");
+            await proc.StandardInput.FlushAsync();
+            var guideLine = await ReadResponseLineAsync(proc.StandardOutput, 4, timeoutCts.Token).ConfigureAwait(false);
+
             proc.StandardInput.Close();
             await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
             sw.Stop();
@@ -546,13 +586,19 @@ public sealed class AgentClientConfigService
             var isCapabilitiesHealthy = capsReport is { Connected: true, Capabilities: not null }
                                         && string.Equals(capsReport.State, AgentConnectionStates.Running, StringComparison.Ordinal);
 
+            var guideMatches = skillPresent && !string.IsNullOrWhiteSpace(guideLine)
+                && JObject.Parse(guideLine)["result"]?["content"]?[0]?["text"]?.Value<string>() is { Length: > 0 } guide
+                && guide.Contains("name: bettergi-dispatch", StringComparison.Ordinal)
+                && guide == File.ReadAllText(skillFilePath);
             var summary = !isConnectedAndHealthy
                 ? $"桥接握手成功，但本体状态为 {statusReport.State}：{statusReport.Message}"
                 : !agentEnabled
                     ? $"已连通新版主实例（PID {statusReport.Instance!.ProcessId}），但外部 AI 接入开关已关闭，本次测试判为未通过"
                     : !isCapabilitiesHealthy
                         ? $"已连通新版主实例（PID {statusReport.Instance!.ProcessId}），但读取实时能力清单失败：{capsReport?.Message ?? "能力响应为空"}"
-                        : $"测试通过（{sw.ElapsedMilliseconds} ms）：已连通新版主实例 PID {statusReport.Instance!.ProcessId}，识别 {soloCount} 项独立任务与 {triggerCount} 项实时触发器";
+                        : !guideMatches
+                            ? "实例已连通，但 read_guide 未能返回当前安装的技能入口，请检查桥接与技能版本。"
+                            : $"本机桥接与随包指引自检通过（{sw.ElapsedMilliseconds} ms），PID {statusReport.Instance!.ProcessId}，识别 {soloCount} 项独立任务与 {triggerCount} 项实时触发器";
 
             var detailText = isCapabilitiesHealthy || string.IsNullOrWhiteSpace(capsJson)
                 ? instanceJson
@@ -560,8 +606,7 @@ public sealed class AgentClientConfigService
 
             return new AgentSelfTestResult
             {
-                // 必须同时满足：实例在线、外部接入开关开启、且实时能力清单查询成功
-                Success = isConnectedAndHealthy && agentEnabled && isCapabilitiesHealthy,
+                Success = isConnectedAndHealthy && agentEnabled && isCapabilitiesHealthy && guideMatches,
                 State = statusReport.State,
                 LatencyMs = sw.ElapsedMilliseconds,
                 ConnectedProcessId = statusReport.Instance?.ProcessId,
@@ -706,7 +751,8 @@ public sealed class AgentClientConfigService
         string description,
         AgentClientConfigFormat format,
         string configFilePath,
-        string expectedBridgePath)
+        string expectedBridgePath,
+        string? skillsDirectory = null)
     {
         var parentDir = Path.GetDirectoryName(configFilePath);
         var detected = File.Exists(configFilePath)
@@ -718,6 +764,7 @@ public sealed class AgentClientConfigService
             Id = id,
             DisplayName = displayName,
             Description = description,
+            SkillHint = SkillInstructions(skillsDirectory),
             Format = format,
             ConfigFilePath = configFilePath,
             IsClientDetected = detected,
