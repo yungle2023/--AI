@@ -112,11 +112,11 @@
                     </ui:NavigationViewItem.Icon>
                 </ui:NavigationViewItem>
 
-                <ui:NavigationViewItem Content="{i18n:T 目标看板}"
+                <ui:NavigationViewItem Content="{i18n:T 一条龙}"
                                        NavigationCacheMode="Enabled"
-                                       TargetPageType="{x:Type pages:TargetBoardPage}">
+                                       TargetPageType="{x:Type pages:OneDragonFlowPage}">
                     <ui:NavigationViewItem.Icon>
-                        <ui:SymbolIcon Symbol="Board24" />
+                        <ui:SymbolIcon Symbol="AnimalTurtle24" />
                     </ui:NavigationViewItem.Icon>
                 </ui:NavigationViewItem>
 
@@ -201,6 +201,13 @@
                 </ui:NavigationViewItem>
             </ui:NavigationView.MenuItems>
             <ui:NavigationView.FooterMenuItems>
+                <ui:NavigationViewItem Content="{i18n:T 目标看板}"
+                                       NavigationCacheMode="Enabled"
+                                       TargetPageType="{x:Type pages:TargetBoardPage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Board24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
                 <ui:NavigationViewItem Content="{i18n:T 连接 AI}"
                                        NavigationCacheMode="Enabled"
                                        TargetPageType="{x:Type pages:AgentConnectPage}">
@@ -310,6 +317,9 @@
             </ui:TitleBar.Header>
             <ui:TitleBar.TrailingContent>
                 <StackPanel VerticalAlignment="Top" Orientation="Horizontal">
+                    <ui:Button Height="32" Padding="10,0" Background="Transparent" BorderBrush="Transparent"
+                               Command="{Binding OpenManagementCenterCommand}" Icon="{ui:SymbolIcon Board24}"
+                               Content="{i18n:T 管理中心}" />
                     <ui:Button Width="40"
                                Height="32"
                                Background="Transparent"

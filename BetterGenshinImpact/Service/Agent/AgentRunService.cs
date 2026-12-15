@@ -1073,7 +1073,8 @@ public sealed partial class AgentRunService
         }
     }
 
-    private static AgentRunSnapshot? TryReadRunFile(string filePath)
+    // 总览禁止触发运行服务初始化，它会对账中断记录并回写磁盘。
+    internal static AgentRunSnapshot? TryReadRunFile(string filePath)
     {
         try
         {

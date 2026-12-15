@@ -114,11 +114,11 @@ public sealed partial class PlanService
         }
     }
 
-    private SortedDictionary<string, PlanAccountRecord> Accounts()
+    private SortedDictionary<string, PlanAccountRecord> Accounts(bool cleanLegacyFields = true)
     {
         var stored = ReadOptional<JObject>(AccountsPath);
         var accounts = stored?.ToObject<SortedDictionary<string, PlanAccountRecord>>() ?? new();
-        if (stored?.Properties().Any(account => account.Value is JObject details &&
+        if (cleanLegacyFields && stored?.Properties().Any(account => account.Value is JObject details &&
             (details.Property("password", StringComparison.OrdinalIgnoreCase) is not null ||
              details.Property("login", StringComparison.OrdinalIgnoreCase) is not null)) == true)
         {
@@ -203,11 +203,13 @@ public sealed partial class PlanService
         }
     }
 
-    internal (string Uid, string? Note)[] AccountRoster()
+    internal (string Uid, string? Note)[] AccountRoster() => AccountRoster(cleanLegacyFields: true);
+
+    internal (string Uid, string? Note)[] AccountRoster(bool cleanLegacyFields)
     {
         lock (_sync)
         {
-            var accounts = Accounts();
+            var accounts = Accounts(cleanLegacyFields);
             return OrderedAccountUids(accounts).Select(uid => (uid, accounts[uid].Note)).ToArray();
         }
     }

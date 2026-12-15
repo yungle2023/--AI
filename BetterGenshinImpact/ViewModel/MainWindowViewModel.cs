@@ -55,6 +55,11 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
     private readonly IInferenceModelDiagnostics _inferenceDiagnostics;
     private readonly InferenceRuntimeService _inferenceRuntime;
     private bool _inferenceStartupHandled;
+    private readonly ManagementCenterLauncher _managementCenter;
+
+    [RelayCommand]
+    private void OpenManagementCenter() => _managementCenter.Open();
+
     public string Title => $"BetterGI.Modular · 更好的原神 · {Global.Version}{(RuntimeHelper.IsDebug ? " · Dev" : string.Empty)}";
     public bool IsChildSessionInstance =>
         InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession;
@@ -108,11 +113,13 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
 
     public MainWindowViewModel(
         INavigationService navigationService,
+        ManagementCenterLauncher managementCenter,
         IConfigService configService,
         ChildSessionService childSessionService,
         IInferenceModelDiagnostics inferenceDiagnostics,
         InferenceRuntimeService inferenceRuntime)
     {
+        _managementCenter = managementCenter;
         _inferenceDiagnostics = inferenceDiagnostics;
         _inferenceRuntime = inferenceRuntime;
         _navigationService = navigationService;

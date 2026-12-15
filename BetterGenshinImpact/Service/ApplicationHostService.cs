@@ -1,4 +1,4 @@
-﻿using BetterGenshinImpact.View;
+using BetterGenshinImpact.View;
 using BetterGenshinImpact.View.Pages;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Hosting;
@@ -122,11 +122,9 @@ public class ApplicationHostService(
                 switch (cmdOptions.Action)
                 {
                     case CommandLineAction.StartOneDragon:
-                        // 一条龙已并入目标看板：打开看板后按原逻辑加载配置并执行。
-                        _ = _navigationWindow.Navigate(typeof(TargetBoardPage));
-                        var oneDragon = serviceProvider.GetRequiredService<OneDragonFlowViewModel>();
-                        oneDragon.OnNavigatedTo();
-                        oneDragon.LoadedCommand.Execute(null);
+                        // 通过命令行参数启动「一条龙」 => 跳转到一条龙配置页。
+                        _ = _navigationWindow.Navigate(typeof(OneDragonFlowPage));
+                        // 后续代码在 OneDragonFlowViewModel / OnLoaded 中。
                         break;
 
                     case CommandLineAction.StartGroups:

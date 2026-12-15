@@ -35,7 +35,7 @@ public sealed partial class AgentRunService
         }
     }
 
-    private static AgentRunSnapshot? ProjectPlanHistory(AgentRunSnapshot run, string planId)
+    internal static AgentRunSnapshot? ProjectPlanHistory(AgentRunSnapshot run, string planId)
     {
         if (run.RunKind == "account_plan" && run.PlanId == planId) return run;
         var account = run.Accounts?.FirstOrDefault(item => item.PlanId == planId);

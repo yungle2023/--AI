@@ -211,6 +211,7 @@ public partial class App : Application
                 services.AddView<AgentConnectPage, AgentConnectPageViewModel>();
                 services.AddView<TargetBoardPage, TargetBoardViewModel>();
                 services.AddSingleton<BetterGenshinImpact.Service.Agent.PlanService>();
+                services.AddSingleton<BetterGenshinImpact.View.Windows.ManagementCenterLauncher>();
                 services.AddView<KeyMouseRecordPage, KeyMouseRecordPageViewModel>();
                 services.AddView<JsListPage, JsListViewModel>();
                 services.AddView<MapPathingPage, MapPathingViewModel>();
