@@ -3,7 +3,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.I18n;
-using BetterGenshinImpact.ViewModel.Pages;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -12,35 +11,47 @@ namespace BetterGenshinImpact.ViewModel.Windows;
 public sealed partial class ManagementCenterViewModel(PlanService plans) : ObservableObject
 {
     private readonly ManagementOverviewReader _reader = new(plans);
+    private readonly ManagementRoster _registry = new(plans);
     [ObservableProperty] private OverviewCard[] _accounts = [];
     [ObservableProperty] private OverviewCard? _selected;
     [ObservableProperty] private string _status = "";
     [ObservableProperty] private string _day = "";
 
-    [RelayCommand]
-    private async Task RefreshAsync()
+    [RelayCommand(CanExecute = nameof(CanRefresh))]
+    private Task RefreshAsync() => LoadAsync();
+
+    private async Task LoadAsync(string? preferUid = null)
     {
+        Loading = true;
         Status = T("正在读取本地资料…");
         try
         {
             var overview = await Task.Run(_reader.Read);
             var cards = overview.Accounts.Select(ToCard).ToArray();
+            _snapshot = overview;
+            Removed = overview.Roster.Entries.Where(e => e.Removed)
+                .Select(e => new RemovedAccount(e.Uid, e.Note)).ToArray();
             // 读取结束后再取选中项，避免用启动刷新时的账号覆盖期间的选择。
-            var uid = Selected?.Uid;
+            var uid = preferUid ?? Selected?.Uid;
             Accounts = cards;
             Selected = cards.FirstOrDefault(a => a.Uid == uid) ?? cards.FirstOrDefault();
+            BindSelected();
             Day = T("游戏日") + "  " + overview.Day;
-            Status = cards.Length == 0 ? T("暂无账号，请先在目标看板添加账号。")
+            if (cards.Length == 0) Page = "accounts";
+            Status = cards.Length == 0 ? T("请添加或恢复账号")
                 : T("读取于") + $"  {DateTime.Now:HH:mm:ss}";
         }
         catch (Exception ex)
         {
             Serilog.Log.Warning(ex, "无法读取管理中心资料");
+            _snapshot = null;
+            Removed = [];
             Accounts = [];
             Selected = null;
             Day = "";
             Status = T("读取失败，请检查账号名册并刷新。");
         }
+        finally { Loading = false; }
     }
 
     private static string T(string key) => I18nService.Instance.Translate(key);
@@ -75,7 +86,7 @@ public sealed partial class ManagementCenterViewModel(PlanService plans) : Obser
         var runState = run is null ? (data.HistoryError ? T("历史读取失败") : T("今日暂无计划记录"))
             : !AgentRunStates.IsTerminal(run.State) && !AccountIdentityState.IsCurrentHost(run)
                 && run.State is "running" or "pending" or "starting" or "stopping"
-                ? T("上次运行未正常结束") : T(TargetBoardViewModel.StatusLabel(run.State));
+                ? T("上次运行未正常结束") : RunLabel(run.State);
         if (run != null && plan != null && run.PlanRevision != plan.PlanRevision)
             runState += "  ·  " + T("与当前计划版本不同");
         var inventory = data.Inventory;

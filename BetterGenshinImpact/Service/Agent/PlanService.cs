@@ -177,7 +177,7 @@ public sealed partial class PlanService
     internal static string SavedAccountKey(string text) =>
         string.Concat(text.Where(c => !char.IsWhiteSpace(c) && c is not ('*' or '＊'))).ToLowerInvariant();
 
-    private static string? CleanSavedLabel(string text)
+    internal static string? CleanSavedLabel(string text)
     {
         var value = text.Trim();
         if (value.Length == 0) return null;
@@ -186,12 +186,12 @@ public sealed partial class PlanService
         return value;
     }
 
-    private static IEnumerable<string> Labels(PlanAccountRecord account) =>
+    internal static IEnumerable<string> Labels(PlanAccountRecord account) =>
         account.SavedAccountText is { Length: > 0 } label
             ? account.OcrAliases.Prepend(label).Select(SavedAccountKey).Distinct(StringComparer.Ordinal)
             : [];
 
-    private static void ValidateSavedAccountLabels(SortedDictionary<string, PlanAccountRecord> accounts)
+    internal static void ValidateSavedAccountLabels(SortedDictionary<string, PlanAccountRecord> accounts)
     {
         var labels = new HashSet<string>(StringComparer.Ordinal);
         foreach (var label in accounts.Values.SelectMany(Labels))
@@ -204,6 +204,15 @@ public sealed partial class PlanService
     }
 
     internal (string Uid, string? Note)[] AccountRoster() => AccountRoster(cleanLegacyFields: true);
+
+    internal (string Uid, PlanAccountRecord Record)[] ReadAccountDefaults()
+    {
+        lock (_sync)
+        {
+            var accounts = Accounts(cleanLegacyFields: false);
+            return OrderedAccountUids(accounts).Select(uid => (Uid(uid), accounts[uid])).ToArray();
+        }
+    }
 
     internal (string Uid, string? Note)[] AccountRoster(bool cleanLegacyFields)
     {

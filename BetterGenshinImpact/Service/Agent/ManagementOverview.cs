@@ -6,11 +6,12 @@ using Newtonsoft.Json;
 
 namespace BetterGenshinImpact.Service.Agent;
 
-internal sealed record ManagementOverview(string Day, AccountOverview[] Accounts);
+internal sealed record ManagementOverview(string Day, AccountOverview[] Accounts, CenterRoster Roster);
 
 internal sealed record AccountOverview(string Uid, string? Note, AgentAccountPlan? Plan,
     AccountGoals? Goals, InventorySnapshot? Inventory, AgentRunSnapshot? LatestPlanRun,
-    bool PlanError, bool GoalError, bool InventoryError, bool HistoryError);
+    bool PlanError, bool GoalError, bool InventoryError, bool HistoryError,
+    InventorySnapshot? Previous, InventorySnapshot? Attempt, string[] InventoryWarnings);
 
 /// <summary>只读取本安装目录内的快照。打开窗口不创建资料、不清理旧字段、不触发运行恢复。</summary>
 internal sealed class ManagementOverviewReader(PlanService plans)
@@ -18,7 +19,8 @@ internal sealed class ManagementOverviewReader(PlanService plans)
     internal ManagementOverview Read()
     {
         var day = plans.Day(null);
-        var roster = plans.AccountRoster(cleanLegacyFields: false);
+        var registry = new ManagementRoster(plans).Read();
+        var roster = registry.Entries.Where(x => !x.Removed).ToArray();
         var goals = new GoalService(plans.UserRoot);
         var inventory = new InventoryStore(plans.UserRoot);
         var history = TryRead(() => TodayRuns(day, roster.Select(a => a.Uid)), out var historyError);
@@ -33,12 +35,13 @@ internal sealed class ManagementOverviewReader(PlanService plans)
                 plan = null;
             }
             var saved = TryRead(() => goals.GetSaved(uid), out var goalError);
-            var current = TryRead(() => inventory.Load(uid), out var inventoryError);
-            inventoryError |= current is null && File.Exists(inventory.SnapshotPath(uid));
+            var (current, previous, attempt, warnings) = inventory.LoadSet(uid);
+            var inventoryError = current is null && File.Exists(inventory.SnapshotPath(uid));
             return new AccountOverview(uid, account.Note, plan, saved, current,
-                history?.GetValueOrDefault(uid), planError, goalError, inventoryError, historyError);
+                history?.GetValueOrDefault(uid), planError, goalError, inventoryError, historyError,
+                previous, attempt, warnings);
         }).ToArray();
-        return new(day, accounts);
+        return new(day, accounts, registry);
     }
 
     private Dictionary<string, AgentRunSnapshot> TodayRuns(string day, IEnumerable<string> uids)
