@@ -96,6 +96,18 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             var saved = await Call("save_plan", new { uid, day, expectedPlanRevision = 0, steps = new[]
                 { new { driverType = "one_dragon_builtin", entryRef = "claim_mail", displayName = "邮箱", enabled = true } } });
             Assert.True((bool)saved["success"]!);
+            var draft = new { uid, expectedRevision = 0, draft = new { source = "test", sourceUid = uid,
+                characters = new[] { new { name = "甲", level = 80 } } } };
+            Assert.Contains(uid, (await Call("get_character_archive", new { }))["uids"]!.Values<string>());
+            var staged = await Call("stage_character_import", draft);
+            Assert.True((bool?)staged["requiresPlayerReview"], staged.ToString());
+            var waiting = await Call("get_character_archive", new { uid });
+            Assert.Equal(1, (int?)waiting["pendingCount"]);
+            Assert.Equal(0, (int?)waiting["total"]);
+            new CharacterArchive(plans).Confirm(uid, 1, "", new HashSet<(string, string)>());
+            var verified = await Call("get_character_archive", new { uid });
+            Assert.Equal("甲", (string?)verified["characters"]![0]!["name"]);
+            Assert.Equal(2, (int?)verified["revision"]);
             var current = plans.Get(uid, day)!;
             Assert.Equal(1, current.PlanRevision);
             Assert.Equal("邮箱", current.Steps[0].DisplayName);
@@ -208,6 +220,7 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
 
             _config.AgentAccessConfig.AllowWrite = false;
             Assert.Equal("agent_write_denied", (string?)(await Call("create_script_group", create))["errorCode"]);
+            Assert.Equal("agent_write_denied", (string?)(await Call("stage_character_import", draft))["errorCode"]);
             Assert.True((bool)(await Call("list_local_assets", new { kind = "route" }))["success"]!);
             Assert.Equal("agent_write_denied", (string?)(await Call("save_plan", new { uid, registerAccount = true }))["errorCode"]);
             Assert.Equal("agent_write_denied", (string?)(await Call("import_plan", new { uid, templateName = "x", expectedPlanRevision = 1 }))["errorCode"]);

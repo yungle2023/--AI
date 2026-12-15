@@ -10,7 +10,7 @@ namespace BetterGI.McpBridge;
 
 public sealed partial class BridgeMcpTools
 {
-    private const string Topics = "index, capabilities, first-run, settings, handoff, accounts, daily, routes, combat, resin, tcg, inventory, scripts, troubleshooting, experience";
+    private const string Topics = "index, capabilities, first-run, settings, handoff, accounts, daily, routes, combat, resin, tcg, inventory, characters, scripts, troubleshooting, experience";
 
     [McpServerTool(Name = "read_guide", ReadOnly = true)]
     [Description("读取模块化新版随包指引，不启动软件。只取当前任务所需的一个主题。可选 topic 为 " + Topics)]

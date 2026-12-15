@@ -20,6 +20,7 @@ description: 使用 bettergi_modular 查询、编排和执行 BetterGI 模块化
 | 哪份设置生效、怎么修改 | [设置](references/settings.md) | 任务入口和覆盖关系 |
 | 切号、验号、批次 | [账号](references/accounts.md) | 当前界面是否允许离开 |
 | 日常、按日期保存或执行 | [每日任务](references/daily.md) | 是否会带跑其他步骤或消耗 |
+| 角色列表、米游社或小黑盒截图、天赋与命座 | [角色档案](references/characters.md) | 确认安装目录和账号，送审后由玩家合并 |
 | 库存、养成、扫描 | [库存与目标](references/inventory.md) | UID、时间、覆盖和共享材料 |
 | 队伍、策略、打怪 | [战斗](references/combat.md) | 实际队伍和触发条件 |
 | 脚本、资产和配置组 | [脚本](references/scripts.md) | 本地版本、权限和项目参数 |

@@ -47,7 +47,7 @@ function Invoke-McpSession {
         $capsLine = $proc.StandardOutput.ReadLine()
 
         $topics = @('index', 'capabilities', 'first-run', 'settings', 'handoff', 'accounts', 'daily',
-            'routes', 'combat', 'resin', 'tcg', 'inventory', 'scripts', 'troubleshooting', 'experience')
+            'routes', 'combat', 'resin', 'tcg', 'inventory', 'characters', 'scripts', 'troubleshooting', 'experience')
         $requestId = 4
         foreach ($topic in ($topics + @('../manifest'))) {
             $requestId++
@@ -111,6 +111,7 @@ try {
     foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting', 'start_app', 'start_game', 'submit_run', 'get_run', 'stop_run',
         'list_plan_templates', 'get_plan', 'import_plan', 'save_plan', 'preflight_plan', 'submit_plan', 'list_runs',
         'verify_account', 'switch_account', 'submit_plan_batch', 'list_local_assets', 'create_script_group', 'inspect_task', 'read_guide',
+        'get_character_archive', 'stage_character_import',
         'scan_inventory', 'ingest_inventory_snapshot', 'get_inventory_snapshot', 'get_goals', 'save_goals') {
         if ($installedOffline.tools -notcontains $requiredTool) {
             throw "随包桥接缺少预期 MCP 工具：$requiredTool"

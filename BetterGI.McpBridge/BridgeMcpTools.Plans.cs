@@ -138,6 +138,18 @@ public sealed partial class BridgeMcpTools
         CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.GetInventorySnapshot, new { uid, names, tabs }, ct);
 
+    [McpServerTool(Name = "get_character_archive", ReadOnly = true)]
+    [Description("读取独立管理中心已确认角色、来源和 revision。省略 uid 列出可用 UID。每次最多 25 人，offset 从 0 开始。pendingCount 是待玩家核对的行数。")]
+    public Task<string> GetCharacterArchiveAsync(string? uid = null, int offset = 0, CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.GetCharacterArchive, new { uid, offset }, ct);
+
+    [McpServerTool(Name = "stage_character_import")]
+    [Description("将截图识别结果送至管理中心角色档案待核对，不能直接覆盖。先用 get_character_archive 取得版本。截图缺 UID 时 sourceUid 留空，禁止猜测。先读 read_guide(characters)。")]
+    public Task<string> StageCharacterImportAsync(string uid, long expectedRevision,
+        [Description("对象 {source, sourceUid?, reportedCount?, characters:[{name,level?,element?,constellation?,normal?,skill?,burst?,weapon?,weaponLevel?,refinement?,artifacts?,rating?,stats?}]}。仅填截图可见字段。")] JsonElement draft,
+        CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.StageCharacterImport, new { uid, expectedRevision, draftJson = draft.GetRawText() }, ct);
+
     [McpServerTool(Name = "get_goals", ReadOnly = true)]
     [Description("读取账号储备、角色和武器养成卡、goalRevision，以及当前库存的三态对账。")]
     public Task<string> GetGoalsAsync(string uid, CancellationToken ct = default) =>

@@ -17,8 +17,10 @@ public sealed partial class ManagementCenterViewModel
     private ManagementOverview? _snapshot;
     internal ManagementOperations? Operations { get; init; }
     public InventoryBrowser Bag { get; } = new();
+    public CharacterBrowser Library { get; } = new(plans);
+    public bool ShowingCharacters => Page == "characters";
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(PageTitle), nameof(ShowingAccounts), nameof(ShowingBag), nameof(ShowingOverview))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(PageTitle), nameof(ShowingAccounts), nameof(ShowingBag), nameof(ShowingOverview), nameof(ShowingCharacters))]
     private string _page = "overview";
     public bool ShowingAccounts => Page == "accounts";
     public bool ShowingBag => Page == "bag";
@@ -27,6 +29,7 @@ public sealed partial class ManagementCenterViewModel
     public bool CanOperate => CanEdit && HasSelection;
     public string PageTitle => Page switch
     {
+        "characters" => T("角色档案"),
         "bag" => T("背包库存"),
         "accounts" => T("账号管理"),
         _ => T("账号总览")
@@ -74,6 +77,7 @@ public sealed partial class ManagementCenterViewModel
     private void BindSelected()
     {
         Bag.Bind(_snapshot?.Accounts.FirstOrDefault(x => x.Uid == Selected?.Uid));
+        if (ShowingCharacters || Library.AccountId != Selected?.Uid) Library.Bind(ShowingCharacters ? Selected?.Uid : null);
         var entry = Profile;
         ProfileLabel = string.IsNullOrWhiteSpace(entry?.LoginLabel) ? T("未设置，自动切换不可用") : T("已设置，编辑时可查看");
         AliasText = entry?.Aliases.Length > 0 ? $"{entry.Aliases.Length} {T("个")}" : T("无");
@@ -85,6 +89,7 @@ public sealed partial class ManagementCenterViewModel
     {
         if (Editing) return;
         Page = page;
+        if (ShowingCharacters) Library.Bind(Selected?.Uid);
         ConfirmRemove = false;
     }
 

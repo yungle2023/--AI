@@ -27,7 +27,7 @@ internal sealed partial class AgentRequestHandler
 
             var operation = request.Operation;
             if ((operation is AgentOperations.SavePlan or AgentOperations.ImportPlan or AgentOperations.CreateScriptGroup or
-                AgentOperations.IngestInventorySnapshot or AgentOperations.SaveGoals) && !AllowWrite)
+                AgentOperations.StageCharacterImport or AgentOperations.IngestInventorySnapshot or AgentOperations.SaveGoals) && !AllowWrite)
                 return InstanceIpcEnvelope.Failure(request, "agent_write_denied", "玩家已关闭外部 AI 写入权限。");
             if ((operation is AgentOperations.SubmitPlan or AgentOperations.SubmitPlanBatch or
                 AgentOperations.VerifyAccount or AgentOperations.SwitchAccount or AgentOperations.ScanInventory) && !AllowExecute)
@@ -88,6 +88,26 @@ internal sealed partial class AgentRequestHandler
 
             try
             {
+                if (operation is AgentOperations.GetCharacterArchive or AgentOperations.StageCharacterImport)
+                {
+                    var archive = new CharacterArchive(_plans);
+                    var target = ReadString("uid");
+                    if (target == null && operation == AgentOperations.GetCharacterArchive)
+                        return InstanceIpcEnvelope.Response(request, new { uids = archive.Accounts() });
+                    var account = PlanService.Uid(target);
+                    if (operation == AgentOperations.StageCharacterImport)
+                    {
+                        var staged = archive.Stage(account, ReadNumber("expectedRevision", "invalid_character_revision"),
+                            ReadString("draftJson") ?? "");
+                        return InstanceIpcEnvelope.Response(request, new { staged.Uid, staged.Revision,
+                            pendingCount = staged.Pending!.Characters.Length, requiresPlayerReview = true });
+                    }
+                    var doc = archive.Read(account);
+                    var offset = (int)Math.Min(300, ReadNumber("offset", "invalid_argument", 0));
+                    return InstanceIpcEnvelope.Response(request, new { doc.Uid, doc.Revision,
+                        pendingCount = doc.Pending?.Characters.Length ?? 0, doc.LastReportedCount,
+                        total = doc.Characters.Length, offset, characters = doc.Characters.Skip(offset).Take(25).ToArray() });
+                }
                 if (operation == AgentOperations.ScanInventory)
                 {
                     var scanUid = PlanService.Uid(ReadString("uid", "invalid_uid"));

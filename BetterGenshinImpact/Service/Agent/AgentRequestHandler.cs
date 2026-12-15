@@ -105,6 +105,7 @@ internal sealed partial class AgentRequestHandler
                 AgentOperations.ListLocalAssets or AgentOperations.InspectTask or AgentOperations.CreateScriptGroup or
                 AgentOperations.SavePlan or AgentOperations.PreflightPlan or AgentOperations.SubmitPlan or AgentOperations.SubmitPlanBatch or AgentOperations.ListRuns or
                 AgentOperations.VerifyAccount or AgentOperations.SwitchAccount or AgentOperations.IngestInventorySnapshot or
+                AgentOperations.GetCharacterArchive or AgentOperations.StageCharacterImport or
                 AgentOperations.GetInventorySnapshot or AgentOperations.ScanInventory or AgentOperations.GetGoals or AgentOperations.SaveGoals =>
                 await DispatchPlanAsync(request, cancellationToken).ConfigureAwait(false),
             AgentOperations.GetRun => HandleGetRun(request),
