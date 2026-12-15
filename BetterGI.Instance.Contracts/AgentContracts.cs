@@ -32,6 +32,7 @@ public static class AgentOperations
     public const string IngestInventorySnapshot = "agent.ingestInventorySnapshot";
     public const string GetInventorySnapshot = "agent.getInventorySnapshot";
     public const string ScanInventory = "agent.scanInventory";
+    public const string GetCharacterCatalog = "agent.getCharacterCatalog";
     public const string GetCharacterArchive = "agent.getCharacterArchive";
     public const string StageCharacterImport = "agent.stageCharacterImport";
     public const string GetGoals = "agent.getGoals";
@@ -62,6 +63,7 @@ public static class AgentOperations
         IngestInventorySnapshot,
         GetInventorySnapshot,
         ScanInventory,
+        GetCharacterCatalog,
         GetCharacterArchive,
         StageCharacterImport,
         GetGoals,

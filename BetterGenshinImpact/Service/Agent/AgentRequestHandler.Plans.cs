@@ -88,6 +88,16 @@ internal sealed partial class AgentRequestHandler
 
             try
             {
+                if (operation == AgentOperations.GetCharacterCatalog)
+                {
+                    var query = ReadString("query")?.Trim() ?? "";
+                    var offset = (int)Math.Min(int.MaxValue, ReadNumber("offset", "invalid_argument", 0));
+                    var list = CharacterCatalog.All.Where(c => c.Id == query || c.Name.Contains(query, StringComparison.Ordinal)
+                        || c.NameEn.Contains(query, StringComparison.OrdinalIgnoreCase) || c.Element == query || c.Region == query)
+                        .Select(c => new { characterId = c.Id, c.Name, c.NameEn, c.Element, c.Stars, c.Category, c.Region }).ToArray();
+                    return InstanceIpcEnvelope.Response(request, new { total = list.Length, offset,
+                        templates = list.Skip(offset).Take(25).ToArray() });
+                }
                 if (operation is AgentOperations.GetCharacterArchive or AgentOperations.StageCharacterImport)
                 {
                     var archive = new CharacterArchive(_plans);
@@ -105,7 +115,7 @@ internal sealed partial class AgentRequestHandler
                     var doc = archive.Read(account);
                     var offset = (int)Math.Min(300, ReadNumber("offset", "invalid_argument", 0));
                     return InstanceIpcEnvelope.Response(request, new { doc.Uid, doc.Revision,
-                        pendingCount = doc.Pending?.Characters.Length ?? 0, doc.LastReportedCount,
+                        pendingCount = doc.Pending?.Characters.Length ?? 0, doc.LastReportedCount, doc.Training,
                         total = doc.Characters.Length, offset, characters = doc.Characters.Skip(offset).Take(25).ToArray() });
                 }
                 if (operation == AgentOperations.ScanInventory)

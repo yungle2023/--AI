@@ -150,6 +150,132 @@ public sealed class CharacterArchiveTests : IDisposable
         Assert.DoesNotContain(_store.Read(A).Characters.Single().Facts, f => f.Key == "burst");
     }
 
+    [Fact]
+    public void CatalogHasDistinctIdsAndDoesNotInventTravelerIdentity()
+    {
+        var templates = CharacterCatalog.All;
+        Assert.True(templates.Count >= 128);
+        Assert.Equal(templates.Count, templates.DistinctBy(t => t.Id).Count());
+        Assert.Equal(templates.Count, templates.DistinctBy(t => t.Name).Count());
+        Assert.All(templates, t =>
+        {
+            Assert.Equal(t.Id, CharacterCatalog.IdFor(t.Name));
+            Assert.Matches("^[0-9A-F]{64}$", t.Sha256);
+            Assert.Contains(new Uri(t.Portrait).Host, new[] { "act-upload.mihoyo.com", "uploadstatic.mihoyo.com" });
+        });
+        Assert.Equal(CharacterCatalog.Traveler, CharacterCatalog.IdFor("旅行者"));
+        Assert.Null(CharacterCatalog.Find(CharacterCatalog.Traveler));
+        Assert.NotEqual(CharacterCatalog.IdFor("空"), CharacterCatalog.IdFor("荧"));
+        Assert.Null(CharacterCatalog.IdFor("主角"));
+        Assert.Equal("岩", CharacterCatalog.Find("10000103")?.Element);
+    }
+
+    [Fact]
+    public void LegacyCharactersAndPendingRowsResolveInMemoryOnlyUntilSave()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_root, "ManagementCenter", "Characters"));
+        var path = Path.Combine(dir.FullName, A + ".json");
+        var json = """
+          {"schema":1,"uid":"123451234","revision":3,"characters":[{"name":"班尼特","facts":[
+            {"key":"level","value":"90","source":"小黑盒","importedAt":"2026-12-13T10:00:00+08:00"}]}],
+           "pending":{"source":"米游社","characters":[{"name":"班尼特","facts":[
+            {"key":"constellation","value":"6","source":"米游社","importedAt":"2026-12-14T10:00:00+08:00"}]}]}}
+          """;
+        File.WriteAllText(path, json);
+        var state = _store.Read(A);
+        Assert.Equal("10000032", state.Characters.Single().CharacterId);
+        Assert.Equal("10000032", state.Pending!.Characters.Single().CharacterId);
+        Assert.Equal(json, File.ReadAllText(path));
+        _store.Confirm(A, 3, A, _none);
+        Assert.Contains("10000032", File.ReadAllText(path));
+        Assert.Equal(2, _store.Read(A).Characters.Single().Facts.Length);
+    }
+
+    [Fact]
+    public void ExplicitIdentifierAndElementMustAgreeWithCanonicalCharacter()
+    {
+        var input = """{"source":"test","characters":[{"name":"班尼特","characterId":"10000032","element":"火"}]}""";
+        Assert.Throws<PlanException>(() => _store.Stage(A, 0, input.Replace("10000032", "10000103")));
+        Assert.Throws<PlanException>(() => _store.Stage(A, 0, input.Replace("火", "冰")));
+        var item = _store.Stage(A, 0, input).Pending!.Characters.Single();
+        Assert.Equal("10000032", item.CharacterId);
+    }
+
+    [Fact]
+    public void PublicTemplatesAreSeparateFromOwnedProfilesAndInvalidImagesAreIgnored()
+    {
+        var cache = Directory.CreateDirectory(Path.Combine(_root, "ManagementCenter", "CatalogCache"));
+        File.WriteAllText(Path.Combine(cache.FullName, "10000032.img"), "broken");
+        var browser = new CharacterBrowser(_plans);
+        browser.Bind(A);
+        Assert.Empty(browser.Tiles);
+        browser.Scope = 2;
+        browser.Query = "班尼特";
+        var entry = Assert.Single(browser.Tiles);
+        Assert.Null(entry.Portrait);
+        Assert.False(entry.Recorded);
+        Assert.Empty(entry.Details);
+        Assert.Empty(_store.Read(A).Characters);
+        _store.Stage(A, 0, First);
+        _store.Confirm(A, 1, "", _none);
+        browser.Scope = 0;
+        browser.Bind(A);
+        var player = Assert.Single(browser.Tiles);
+        Assert.Equal("火", player.Element);
+        Assert.True(player.Recorded);
+        Assert.Null(_store.Read(A).Characters.Single(c => c.Name == "甲").CharacterId);
+        Assert.DoesNotContain(_store.Read(A).Characters[0].Facts, f => f.Key == "element");
+    }
+
+    [Fact]
+    public void RankingIsPrivateToAccountAndNeverConfirmsPendingRows()
+    {
+        _store.Stage(A, 0, First);
+        _store.SetTraining(A, 1, "10000032", "focus");
+        _store.SetTraining(A, 2, "10000103", "add");
+        _store.SetTraining(A, 3, "10000103", "focus");
+        var sorted = _store.SetTraining(A, 4, "10000103", "up");
+        Assert.Equal("10000103", sorted.Training!.Priority[0]);
+        Assert.Throws<PlanException>(() => _store.SetTraining(A, 4, "10000103", "defer"));
+        Assert.Throws<PlanException>(() => _store.SetTraining(A, 5, "bad", "focus"));
+        Assert.Throws<PlanException>(() => _store.SetTraining(A, 5, "10000103", "forget"));
+        var later = _store.SetTraining(A, 5, "10000103", "defer");
+        Assert.Equal("10000032", Assert.Single(later.Training!.Priority));
+        Assert.Contains("10000103", later.Training.Intent);
+        Assert.Empty(later.Characters);
+        Assert.NotNull(later.Pending);
+        var saved = _store.Confirm(A, 6, "", _none);
+        Assert.Equal("10000032", Assert.Single(saved.Training!.Priority));
+        Assert.Null(_store.Read(B).Training);
+        Assert.False(Directory.Exists(Path.Combine(_root, "Goals")));
+    }
+
+    [Fact]
+    public void IntentAndPriorityNeverCreateOwnedCharactersOrApplyStaleAccountActions()
+    {
+        var browser = new CharacterBrowser(_plans);
+        browser.Bind(A);
+        browser.Scope = 2;
+        browser.Query = "希诺宁";
+        browser.ToggleIntentCommand.Execute(null);
+        browser.Scope = 1;
+        Assert.True(Assert.Single(browser.Tiles).Planned);
+        browser.TogglePriorityCommand.Execute(browser.Current);
+        var stale = Assert.Single(browser.Priority);
+        Assert.Equal(1, stale.Rank);
+        Assert.Empty(_store.Read(A).Characters);
+        browser.Bind(B);
+        browser.TogglePriorityCommand.Execute(stale);
+        Assert.Empty(browser.Priority);
+        Assert.Null(_store.Read(B).Training);
+        browser.Bind(A);
+        browser.TogglePriorityCommand.Execute(browser.Priority.Single());
+        Assert.Empty(browser.Priority);
+        browser.Scope = 1;
+        browser.ToggleIntentCommand.Execute(null);
+        Assert.Empty(browser.Tiles);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root)) Directory.Delete(_root, true);

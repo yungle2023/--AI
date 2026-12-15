@@ -98,6 +98,9 @@ public sealed class AgentRunFrozenConfigTests : IAsyncLifetime
             Assert.True((bool)saved["success"]!);
             var draft = new { uid, expectedRevision = 0, draft = new { source = "test", sourceUid = uid,
                 characters = new[] { new { name = "甲", level = 80 } } } };
+            var characterCatalog = await Call("get_character_catalog", new { query = "希诺宁" });
+            Assert.Equal("10000103", (string?)characterCatalog["templates"]![0]!["characterId"]);
+            Assert.Null(characterCatalog["uid"]);
             Assert.Contains(uid, (await Call("get_character_archive", new { }))["uids"]!.Values<string>());
             var staged = await Call("stage_character_import", draft);
             Assert.True((bool?)staged["requiresPlayerReview"], staged.ToString());

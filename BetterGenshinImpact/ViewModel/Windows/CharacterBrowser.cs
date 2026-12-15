@@ -9,15 +9,28 @@ using BetterGenshinImpact.Service.I18n;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Win32;
-using Newtonsoft.Json;
+using System.Threading.Tasks;
 
 namespace BetterGenshinImpact.ViewModel.Windows;
 
 public sealed record ProfileLine(string Label, string Value, string Origin);
 public sealed record ProfileTile(string Name, string Meta, int Level, string Normal, string Skill, string Burst,
-    string Element, Brush Accent, Brush? Portrait, ProfileLine[] Details)
+    string Element, Brush Accent, Brush? Portrait, ProfileLine[] Details, string? CharacterId,
+    bool Recorded, string Bio, string Goal, string SourceInfo, bool Planned, int Rank, int TotalPriority)
 {
     public string Initial => Name[..1];
+    public bool HasGoal => Goal.Length != 0;
+    public string PriorityGoal => HasGoal
+        ? I18nService.Instance.Translate("目标") + "   " + Goal.Replace("   ·   ", "  ")
+        : I18nService.Instance.Translate("尚未设置具体目标");
+    public bool Ranked => Rank > 0;
+    public bool CanMoveUp => Rank > 1;
+    public bool CanMoveDown => Rank > 0 && Rank < TotalPriority;
+    public bool CanPlan => CharacterId != null && !Ranked && !HasGoal;
+    public bool CanFocus => CharacterId != null;
+    public string PlanLabel => I18nService.Instance.Translate(Planned ? "取消意向" : "加入意向");
+    public string FocusLabel => I18nService.Instance.Translate(Ranked ? "移出当前" : "加入当前养成");
+    public string Badge => Ranked ? $"#{Rank}" : Planned ? I18nService.Instance.Translate("意向") : "";
     public bool Incomplete => Normal == "—" || Skill == "—" || Burst == "—";
 }
 
@@ -41,7 +54,11 @@ public sealed partial class CharacterBrowser : ObservableObject
 {
     private readonly CharacterArchive _archive;
     private readonly string _root;
-    private readonly string _portraitDir;
+    private readonly CatalogPortraits _portraits;
+    private readonly GoalService _goals;
+    private readonly Dictionary<string, Brush> _images = new();
+    private ProfileTile[] _catalog = [];
+    private ProfileTile[] _targets = [];
     private CharacterFile? _doc;
     private ProfileTile[] _all = [];
     internal string? AccountId => _doc?.Uid;
@@ -49,10 +66,20 @@ public sealed partial class CharacterBrowser : ObservableObject
     {
         _archive = new(plans);
         _root = Path.Combine(plans.UserRoot, "ManagementCenter");
-        _portraitDir = Path.Combine(_root, "Portraits");
+        _portraits = new(plans.UserRoot);
+        _goals = new(plans.UserRoot);
     }
 
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(NoPriority))] private ProfileTile[] _priority = [];
+    public bool NoPriority => Priority.Length == 0;
+    [ObservableProperty] private int _scope;
+    [ObservableProperty] private string _syncText = T("同步头像");
     [ObservableProperty] private ProfileTile[] _tiles = [];
+    partial void OnScopeChanged(int value)
+    {
+        IncompleteOnly = false;
+        Filter();
+    }
     [ObservableProperty] private ProfileTile? _current;
     [ObservableProperty] private string _query = "";
     [ObservableProperty] private bool _incompleteOnly;
@@ -76,19 +103,36 @@ public sealed partial class CharacterBrowser : ObservableObject
         var changed = AccountId != uid;
         var selected = changed ? null : Current?.Name;
         _doc = null;
-        _all = [];
+        _all = _catalog = _targets = Priority = [];
         Reviewing = HasPending = CanImport = NeedsUid = false;
         ReviewRows = [];
         Message = Confirmation = ReviewTitle = ReviewWarning = "";
-        if (changed) { Query = ""; IncompleteOnly = false; }
+        if (changed) { Query = ""; Scope = 0; IncompleteOnly = false; }
         if (uid != null)
         {
             try
             {
                 var file = _archive.Read(uid);
-                var sheet = LoadSheet(uid);
-                _all = file.Characters.Select(row => Tile(row, sheet.GetValueOrDefault(row.Name)))
+                CharacterGoal[] goals;
+                try { goals = _goals.GetSaved(uid)?.Characters.Where(g => !g.Archived).ToArray() ?? []; }
+                catch (Exception ex)
+                {
+                    Serilog.Log.Warning(ex, "养成目标读取失败");
+                    goals = [];
+                    Message = T("养成目标读取失败，仍可浏览角色资料。");
+                }
+                var targets = goals.ToLookup(g => CharacterCatalog.IdFor(g.Name) ?? "name:" + g.Name);
+                var training = file.Training ?? TrainingSelection.Empty;
+                ProfileTile Make(CharacterProfile row, bool recorded) => Tile(row, recorded, targets[row.Key], training);
+                _all = file.Characters.Select(c => Make(c, true))
                     .OrderByDescending(t => t.Level).ThenBy(t => t.Name).ToArray();
+                var byId = _all.Where(t => t.CharacterId != null).ToDictionary(t => t.CharacterId!);
+                _catalog = CharacterCatalog.All.Select(c => byId.GetValueOrDefault(c.Id)
+                        ?? Make(new(c.Name, [], c.Id), false))
+                    .OrderByDescending(t => t.Recorded).ThenByDescending(t => t.Level).ThenBy(t => t.Name).ToArray();
+                _targets = _all.Concat(_catalog.Where(t => !t.Recorded)).Where(t => t.Planned)
+                    .OrderBy(t => t.Ranked ? t.Rank : int.MaxValue).ToArray();
+                Priority = _targets.Where(t => t.Ranked).ToArray();
                 if (file.Pending is { } draft) Describe(file, draft);
                 _doc = file;
                 CanImport = !HasPending;
@@ -106,94 +150,130 @@ public sealed partial class CharacterBrowser : ObservableObject
     {
         keep ??= Current?.Name;
         var q = Query.Trim();
-        Tiles = _all.Where(t => (!IncompleteOnly || t.Incomplete) &&
-            (t.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || t.Element.Contains(q))).ToArray();
+        var pool = Scope switch { 1 => _targets, 2 => _catalog, _ => _all };
+        Tiles = pool.Where(t => (!IncompleteOnly || t.Recorded && t.Incomplete) &&
+            (t.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || t.Element.Contains(q)
+                || t.Bio.Contains(q) || t.CharacterId == q)).ToArray();
         Current = Tiles.FirstOrDefault(t => t.Name == keep) ?? Tiles.FirstOrDefault();
-        Summary = $"{T("已收录")} {_all.Length}  ·  {T("天赋齐全")} {_all.Count(t => !t.Incomplete)}  ·  {T("当前显示")} {Tiles.Length}";
+        Summary = Scope switch
+        {
+            2 => $"{T("公共图鉴")} {_catalog.Length}  ·  {T("当前显示")} {Tiles.Length}",
+            1 => $"{T("养成意向")} {_targets.Length}  ·  {T("当前显示")} {Tiles.Length}",
+            _ => $"{T("已收录")} {_all.Length}  ·  {T("天赋齐全")} {_all.Count(t => !t.Incomplete)}  ·  {T("当前显示")} {Tiles.Length}"
+        };
         OnPropertyChanged(nameof(EmptyHint));
     }
 
-    public string EmptyHint => _doc == null ? T("请选择有效账号") : _all.Length == 0
-        ? T("暂无角色。可将截图发给 AI 整理，或导入角色资料文件。") : Tiles.Length == 0 ? T("没有符合筛选条件的角色") : "";
+    public string EmptyHint => _doc == null ? T("请选择有效账号") : Tiles.Length > 0 ? "" :
+        Scope == 1 && _targets.Length == 0 ? T("在我的角色或公共图鉴中添加养成意向") :
+        Scope == 0 && _all.Length == 0 ? T("暂无角色。可将截图发给 AI 整理，或浏览公共图鉴。") : T("没有符合筛选条件的角色");
 
-    private ProfileTile Tile(CharacterProfile row, Brush? fallback)
+    [RelayCommand]
+    private void ToggleIntent()
     {
+        if (Current is { CanPlan: true } item) UpdateTraining(item, item.Planned ? "forget" : "add");
+    }
+
+    [RelayCommand]
+    private void TogglePriority(ProfileTile? item)
+    {
+        if (item != null) UpdateTraining(item, item.Ranked ? "defer" : "focus");
+    }
+
+    [RelayCommand]
+    private void MoveEarlier(ProfileTile item) => UpdateTraining(item, "up");
+
+    [RelayCommand]
+    private void MoveLater(ProfileTile item) => UpdateTraining(item, "down");
+
+    private void UpdateTraining(ProfileTile item, string action)
+    {
+        if (_doc == null || Reviewing || item.CharacterId == null ||
+            !(_catalog.Any(t => ReferenceEquals(t, item)) || _all.Any(t => ReferenceEquals(t, item)))) return;
+        TryChange(doc => _archive.SetTraining(doc.Uid, doc.Revision, item.CharacterId, action), false);
+    }
+
+    private ProfileTile Tile(CharacterProfile row, bool recorded, IEnumerable<CharacterGoal> goals, TrainingSelection training)
+    {
+        var template = CharacterCatalog.Find(row.CharacterId);
         var facts = row.Facts.ToDictionary(f => f.Key);
         string Get(string key) => facts.GetValueOrDefault(key)?.Value ?? "—";
-        var element = Get("element");
+        var element = facts.GetValueOrDefault("element")?.Value ?? template?.Element ?? "—";
         var brush = element switch
         {
             "火" => Brushes.Coral, "水" => Brushes.SkyBlue, "岩" => Brushes.Goldenrod,
             "冰" => Brushes.LightSeaGreen, "雷" => Brushes.MediumPurple, "风" => Brushes.MediumAquamarine,
             "草" => Brushes.YellowGreen, _ => Brushes.SlateGray
         };
-        var meta = $"{element}   ·   Lv.{Get("level")}   ·   {T("命座")} {Get("constellation")}";
+        var meta = recorded ? $"{element}   ·   Lv.{Get("level")}   ·   {T("命座")} {Get("constellation")}"
+            : $"{element}   ·   {T("本号未收录")}";
         var details = CharacterArchive.Labels.Select(kv => new ProfileLine(T(kv.Value), Get(kv.Key),
-            facts.TryGetValue(kv.Key, out var f) ? $"{f.Source}  ·  {f.ImportedAt.ToLocalTime():yyyy-MM-dd HH:mm}" : T("待补充"))).ToArray();
+            facts.TryGetValue(kv.Key, out var f) ? $"{f.Source}  ·  {f.ImportedAt.ToLocalTime():yyyy-MM-dd HH:mm}" : T("待补充")))
+            .Where(line => line.Value != "—").ToArray();
+        var bio = template == null ? (row.CharacterId == CharacterCatalog.Traveler ? T("旅行者身份未区分") : T("待匹配图鉴"))
+            : string.Join("   ·   ", new[] { template.Stars is int stars ? new string('★', stars) : null,
+                template.Region == "未知" ? null : template.Region, template.Category }.Where(x => !string.IsNullOrEmpty(x)));
+        var goal = string.Join(Environment.NewLine, goals.Select(g =>
+        {
+            var t = g.TrainingTarget;
+            var parts = new[] { ("等级", t?.Level), ("普攻", t?.NormalAttack), ("战技", t?.ElementalSkill), ("爆发", t?.ElementalBurst) };
+            var labels = parts.Where(x => x.Item2.HasValue).Select(x => $"{T(x.Item1)} {x.Item2}").ToArray();
+            return labels.Length == 0 ? T("已设置材料目标") : string.Join("   ·   ", labels);
+        }));
+        var info = template == null ? "" : $"{T("米哈游观测枢")}  ·  ID {template.Id}";
         return new(row.Name, meta, int.TryParse(Get("level"), out var lv) ? lv : 0, Get("normal"), Get("skill"),
-            Get("burst"), element, brush, Portrait(row.Name) ?? fallback, details);
+            Get("burst"), element, brush, Portrait(template), details, row.CharacterId, recorded, bio, goal, info,
+            goal.Length > 0 || training.Intent.Contains(row.CharacterId),
+            Array.IndexOf(training.Priority, row.CharacterId) + 1, training.Priority.Length);
     }
 
-    // 可选的本地头像图集。仅从当前 UID 下的固定文件取图，外部 AI 无法指定路径。
-    private Dictionary<string, Brush> LoadSheet(string uid)
+    private Brush? Portrait(CharacterTemplate? item)
     {
-        var dir = Path.Combine(_portraitDir, uid);
-        var layout = Path.Combine(dir, "sheet.json");
-        var result = new Dictionary<string, Brush>();
-        if (!File.Exists(layout)) return result;
+        if (item == null) return null;
+        if (_images.TryGetValue(item.Id, out var cached)) return cached;
+        if (_portraits.Read(item) is not { } bytes) return null;
         try
         {
-            var cells = JsonConvert.DeserializeObject<Dictionary<string, double[]>>(File.ReadAllText(layout));
-            if (cells == null) return result;
-            using var stream = File.OpenRead(Path.Combine(dir, "sheet.jpg"));
+            using var file = new MemoryStream(bytes);
             var image = new BitmapImage();
             image.BeginInit();
-            image.DecodePixelWidth = 720;
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.StreamSource = stream;
-            image.EndInit();
-            image.Freeze();
-            foreach (var (name, cell) in cells)
-            {
-                if (cell is not [var x, var y, var w, var h] || cell.Any(n => !double.IsFinite(n)) ||
-                    x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 1 || y + h > 1) continue;
-                var brush = new ImageBrush(image) { Viewbox = new System.Windows.Rect(x, y, w, h) };
-                brush.Freeze();
-                result[name] = brush;
-            }
-        }
-        catch (Exception ex) { Serilog.Log.Debug(ex, "跳过无法读取的本地头像图集"); }
-        return result;
-    }
-
-    private Brush? Portrait(string name)
-    {
-        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;
-        var path = Path.Combine(_portraitDir, name + ".png");
-        if (!File.Exists(path)) return null;
-        try
-        {
-            using var file = File.OpenRead(path);
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.DecodePixelWidth = 120;
+            image.DecodePixelWidth = 128;
             image.CacheOption = BitmapCacheOption.OnLoad;
             image.StreamSource = file;
             image.EndInit();
             image.Freeze();
-            return new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+            var brush = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+            brush.Freeze();
+            return _images[item.Id] = brush;
         }
-        catch (Exception ex) { Serilog.Log.Debug(ex, "跳过无法读取的本地头像"); return null; }
+        catch (Exception ex) { Serilog.Log.Debug(ex, "图鉴头像无法解码"); return null; }
+    }
+
+    [RelayCommand]
+    private async Task SyncPortraitsAsync()
+    {
+        SyncText = T("同步中…");
+        try
+        {
+            var count = await _portraits.SyncAsync();
+            if (!Reviewing) Bind(AccountId);
+            SyncText = $"{T("头像")} {count}/{CharacterCatalog.All.Count}";
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "公共头像更新失败");
+            SyncText = T("重试同步");
+        }
     }
 
     private void Describe(CharacterFile file, CharacterDraft draft)
     {
         HasPending = true;
         NeedsUid = draft.SourceUid == null;
-        var known = file.Characters.ToDictionary(c => c.Name);
+        var known = file.Characters.ToDictionary(c => c.Key);
         ReviewRows = draft.Characters.Select(row =>
         {
-            var old = known.GetValueOrDefault(row.Name)?.Facts.ToDictionary(f => f.Key) ?? new();
+            var old = known.GetValueOrDefault(row.Key)?.Facts.ToDictionary(f => f.Key) ?? new();
             var conflicts = new List<FactChoice>();
             var values = new List<string>();
             foreach (var f in row.Facts)
@@ -205,7 +285,7 @@ public sealed partial class CharacterBrowser : ObservableObject
             }
             return new ReviewRow(row.Name, values.Count == 0 ? T("无新增字段") : string.Join("   ", values), conflicts.ToArray());
         }).ToArray();
-        ReviewTitle = $"{draft.Source}  ·  {T("本批")} {ReviewRows.Length}  ·  {T("新增角色")} {ReviewRows.Count(c => !known.ContainsKey(c.Name))}  ·  {T("冲突")} {ReviewRows.Sum(c => c.Choices.Length)}";
+        ReviewTitle = $"{draft.Source}  ·  {T("本批")} {ReviewRows.Length}  ·  {T("新增角色")} {draft.Characters.Count(c => !known.ContainsKey(c.Key))}  ·  {T("冲突")} {ReviewRows.Sum(c => c.Choices.Length)}";
         var hints = new List<string> { $"{T("目标账号")}  {file.Uid}" };
         if (draft.ReportedCount is int count) hints.Add($"{T("来源标注总数")} {count}");
         if (draft.ReportedCount < ReviewRows.Length) hints.Add(T("本批行数超过来源标注，请核对统计口径"));
