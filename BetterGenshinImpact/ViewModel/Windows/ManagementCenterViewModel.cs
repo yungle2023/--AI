@@ -36,6 +36,7 @@ public sealed partial class ManagementCenterViewModel(PlanService plans) : Obser
             Accounts = cards;
             Selected = cards.FirstOrDefault(a => a.Uid == uid) ?? cards.FirstOrDefault();
             BindSelected();
+            SettingsLog.Reload();
             Day = T("游戏日") + "  " + overview.Day;
             if (cards.Length == 0) Page = "accounts";
             Status = cards.Length == 0 ? T("请添加或恢复账号")

@@ -99,6 +99,9 @@ internal sealed partial class AgentRequestHandler
             AgentOperations.Capabilities => HandleCapabilities(request),
             AgentOperations.GetSetting or AgentOperations.SetSetting =>
                 await DispatchSettingAsync(request, cancellationToken).ConfigureAwait(false),
+            AgentOperations.ListSettings or AgentOperations.GetSettings or
+                AgentOperations.SetSettings or AgentOperations.ListSettingChanges =>
+                await DispatchSettingsV2Async(request, cancellationToken).ConfigureAwait(false),
             AgentOperations.SubmitRun =>
                 await DispatchSubmitRunAsync(request, cancellationToken).ConfigureAwait(false),
             AgentOperations.ListPlanTemplates or AgentOperations.GetPlan or AgentOperations.ImportPlan or
@@ -116,84 +119,6 @@ internal sealed partial class AgentRequestHandler
                 "unsupported_agent_operation",
                 $"不支持的 Agent 操作：{request.Operation}")
         };
-    }
-
-    private async Task<InstanceIpcEnvelope> DispatchSettingAsync(
-        InstanceIpcEnvelope request, CancellationToken cancellationToken)
-    {
-        if (_configService is null || !_isApplicationReady())
-        {
-            return InstanceIpcEnvelope.Failure(request, "not_ready", "BetterGI 设置服务尚未就绪。");
-        }
-
-        if (!TryValidateInstallRoot(request, out var rootMismatch))
-        {
-            return rootMismatch!;
-        }
-
-        var keyToken = request.Data?["key"];
-        var key = keyToken?.Type == JTokenType.String ? keyToken.Value<string>() : null;
-        var setting = key switch
-        {
-            "autoPickConfig.enabled" => AutoPickSetting,
-            "autoSkipConfig.enabled" => AutoSkipSetting,
-            _ => null
-        };
-        if (setting is null || key is null)
-        {
-            return InstanceIpcEnvelope.Failure(request, "unknown_setting", "设置键不在当前白名单中。");
-        }
-
-        bool? value = null;
-        long expectedRevision = 0;
-        if (request.Operation == AgentOperations.SetSetting)
-        {
-            var valueToken = request.Data?["value"];
-            if (valueToken?.Type != JTokenType.Boolean)
-            {
-                return InstanceIpcEnvelope.Failure(request, "invalid_value", "设置值必须为 JSON 布尔值。");
-            }
-
-            var revisionToken = request.Data?["expectedRevision"];
-            if (revisionToken?.Type != JTokenType.Integer
-                || !long.TryParse(revisionToken.ToString(Formatting.None), NumberStyles.None,
-                    CultureInfo.InvariantCulture, out expectedRevision)
-                || expectedRevision < 1)
-            {
-                return InstanceIpcEnvelope.Failure(request, "invalid_revision", "expectedRevision 必须为正的 64 位整数。");
-            }
-
-            value = valueToken.Value<bool>();
-        }
-
-        InstanceIpcEnvelope AccessSetting()
-        {
-            if (!_isAgentEnabled())
-            {
-                return InstanceIpcEnvelope.Failure(request, "agent_disabled_by_user", "玩家已暂停外部 AI 控制接入。");
-            }
-
-            if (value is null)
-            {
-                var current = _configService.ReadAgentBoolean(setting.Section);
-                return InstanceIpcEnvelope.Response(request, new AgentSettingValue(key, current.Value, current.Revision));
-            }
-
-            if (!AllowWrite)
-                return InstanceIpcEnvelope.Failure(request, "agent_write_denied", "玩家已关闭外部 AI 写入权限。");
-
-            var result = _configService.SaveAgentBoolean(setting.Section, value.Value, expectedRevision, setting.Apply);
-            var data = new AgentSettingValue(key, result.Value, result.Revision, result.ErrorCode is null);
-            return result.ErrorCode switch
-            {
-                "revision_conflict" => InstanceIpcEnvelope.Failure(request, result.ErrorCode, "配置已改变，请重新读取。", data),
-                "save_failed" => InstanceIpcEnvelope.Failure(request, result.ErrorCode, "配置写入失败，已保留当前设置值。", data),
-                _ => InstanceIpcEnvelope.Response(request, data)
-            };
-        }
-
-        return await RunOnUiDispatcherAsync(request, AccessSetting, "BetterGI 界面未及时处理设置请求。", cancellationToken)
-            .ConfigureAwait(false);
     }
 
     private async Task<InstanceIpcEnvelope> DispatchSubmitRunAsync(
@@ -405,14 +330,6 @@ internal sealed partial class AgentRequestHandler
         errorEnvelope = null;
         return true;
     }
-
-    private static readonly BooleanSetting AutoPickSetting =
-        new("autoPickConfig", (config, value) => config.AutoPickConfig.Enabled = value);
-
-    private static readonly BooleanSetting AutoSkipSetting =
-        new("autoSkipConfig", (config, value) => config.AutoSkipConfig.Enabled = value);
-
-    private sealed record BooleanSetting(string Section, Action<AllConfig, bool> Apply);
 
     private static string NormalizeRoot(string root) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
 

@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Agent;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -16,12 +17,16 @@ public sealed partial class ManagementCenterViewModel
 {
     private ManagementOverview? _snapshot;
     internal ManagementOperations? Operations { get; init; }
+    internal ConfigService? Config { get; init; }
     public InventoryBrowser Bag { get; } = new();
     public CharacterBrowser Library { get; } = new(plans);
+    private SettingsChangeLog? _settingsLog;
+    public SettingsChangeLog SettingsLog => _settingsLog ??= new(plans, () => Config, msg => Status = msg);
     public bool ShowingCharacters => Page == "characters";
     public bool ShowingTraining => Page == "training";
+    public bool ShowingSettingsLog => Page == "settingsLog";
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(PageTitle), nameof(ShowingAccounts), nameof(ShowingBag), nameof(ShowingOverview), nameof(ShowingCharacters), nameof(ShowingTraining))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(PageTitle), nameof(ShowingAccounts), nameof(ShowingBag), nameof(ShowingOverview), nameof(ShowingCharacters), nameof(ShowingTraining), nameof(ShowingSettingsLog))]
     private string _page = "overview";
     public bool ShowingAccounts => Page == "accounts";
     public bool ShowingBag => Page == "bag";
@@ -34,6 +39,7 @@ public sealed partial class ManagementCenterViewModel
         "training" => T("当前养成"),
         "bag" => T("背包库存"),
         "accounts" => T("账号管理"),
+        "settingsLog" => T("AI 修改记录"),
         _ => T("账号总览")
     };
 
@@ -93,6 +99,7 @@ public sealed partial class ManagementCenterViewModel
         if (Editing) return;
         Page = page;
         if (ShowingCharacters || ShowingTraining) Library.Bind(Selected?.Uid);
+        if (ShowingSettingsLog) SettingsLog.Reload();
         ConfirmRemove = false;
     }
 

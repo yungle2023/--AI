@@ -150,6 +150,18 @@
                             </Style>
                         </ui:Button.Style>
                     </ui:Button>
+                    <ui:Button Content="{i18n:T AI 修改记录}" Icon="{ui:SymbolIcon History24}" CommandParameter="settingsLog">
+                        <ui:Button.Style>
+                            <Style TargetType="ui:Button" BasedOn="{StaticResource Navigation}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding ShowingSettingsLog}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ui:Button.Style>
+                    </ui:Button>
                 </StackPanel>
                 <TextBlock DockPanel.Dock="Top" Text="{i18n:T 我的账号}" Style="{StaticResource Section}" Margin="8,0,0,16" />
                 <TextBlock DockPanel.Dock="Bottom" Text="{i18n:T 选择账号仅切换资料，不操作游戏。}"
@@ -657,6 +669,69 @@
                             </StackPanel>
                         </StackPanel>
                     </Border>
+                </StackPanel>
+            </ScrollViewer>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Visibility="{Binding ShowingSettingsLog, Converter={StaticResource Show}}"
+                          DataContext="{Binding SettingsLog}">
+                <StackPanel Margin="0,0,8,14">
+                    <TextBlock Text="{i18n:T 记录外部 AI 对主配置（config.json）的每次修改。密钥类设置不保存原值，无法撤销；高风险项撤销后可能需要重启。}"
+                               Style="{StaticResource Secondary}" Margin="0,0,0,12"/>
+                    <TextBlock Text="{Binding BadLineNotice}" Style="{StaticResource OptionalText}" Margin="0,0,0,12"/>
+                    <Border Style="{StaticResource Panel}" Visibility="{Binding IsEmpty, Converter={StaticResource Show}}">
+                        <TextBlock Text="{Binding EmptyMessage}" Style="{StaticResource Secondary}"/>
+                    </Border>
+                    <ItemsControl ItemsSource="{Binding Entries}" Visibility="{Binding HasEntries, Converter={StaticResource Show}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource Panel}">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <ui:Button Content="{Binding ExpandButtonText}"
+                                                           Command="{Binding DataContext.ToggleExpandCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                           CommandParameter="{Binding}"/>
+                                                <ui:Button Content="{Binding UndoButtonText}" Margin="8,0,0,0"
+                                                           IsEnabled="{Binding CanUndo}"
+                                                           Command="{Binding DataContext.UndoCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                           CommandParameter="{Binding Id}"/>
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <WrapPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{Binding TimeText}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                    <Border CornerRadius="6" Background="{DynamicResource SubtleFillColorSecondaryBrush}" Padding="7,2" Margin="10,0,0,0">
+                                                        <TextBlock Text="{Binding SourceText}" FontSize="12" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                                    </Border>
+                                                    <Border CornerRadius="6" Background="{DynamicResource SystemFillColorCautionBackgroundBrush}" Padding="7,2" Margin="8,0,0,0"
+                                                            Visibility="{Binding HasHighRisk, Converter={StaticResource Show}}">
+                                                        <TextBlock Text="{i18n:T 含高风险项}" FontSize="12" Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
+                                                    </Border>
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding Summary}" Style="{StaticResource Secondary}" Margin="0,5,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <TextBlock Text="{i18n:T 高风险项撤销后可能需要重启}" Style="{StaticResource Secondary}" Margin="0,6,0,0"
+                                                   Visibility="{Binding CanUndo, Converter={StaticResource Show}}"/>
+                                        <ItemsControl ItemsSource="{Binding Fields}" Margin="0,12,0,0"
+                                                      Visibility="{Binding Expanded, Converter={StaticResource Show}}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <DockPanel Margin="0,4">
+                                                        <Border DockPanel.Dock="Left" CornerRadius="5" Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                                                Padding="6,1" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                                Visibility="{Binding HasBadge, Converter={StaticResource Show}}">
+                                                            <TextBlock Text="{Binding Badge}" FontSize="11" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                                                        </Border>
+                                                        <TextBlock Text="{Binding Line}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                                    </DockPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </ScrollViewer>
             </Grid>

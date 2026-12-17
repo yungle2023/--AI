@@ -108,7 +108,9 @@ try {
         throw "预期 installed_not_running，实际为 $($installedOffline.instance.state)"
     }
 
-    foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting', 'start_app', 'start_game', 'submit_run', 'get_run', 'stop_run',
+    foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting',
+        'list_settings', 'get_settings', 'set_settings', 'list_setting_changes',
+        'start_app', 'start_game', 'submit_run', 'get_run', 'stop_run',
         'list_plan_templates', 'get_plan', 'import_plan', 'save_plan', 'preflight_plan', 'submit_plan', 'list_runs',
         'verify_account', 'switch_account', 'submit_plan_batch', 'list_local_assets', 'create_script_group', 'inspect_task', 'read_guide',
         'get_character_catalog', 'get_character_archive', 'stage_character_import',

@@ -4,7 +4,10 @@ using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Windows;
 using OpenCvSharp;
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
@@ -516,6 +519,138 @@ public class ConfigService : IConfigService
             apply(liveConfig, value);
             return (value, revision, null);
         }
+    }
+
+    internal (JsonObject Document, long Revision) ReadAgentDocument()
+    {
+        var snapshot = CaptureSnapshot(forSave: false);
+        return (JsonNode.Parse(snapshot.Json)!.AsObject(), snapshot.Revision);
+    }
+
+    /// <summary>
+    /// 批量保存 AI 提交的设置。须由 UI 线程调用。先校验并落盘，成功后才改活动对象，使界面同步。
+    /// <paramref name="dryRun"/> 为真时只校验，不落盘也不改活动对象。
+    /// </summary>
+    internal AgentSettingsSaveResult SaveAgentSettings(
+        IReadOnlyList<AgentSettingChange> changes, long expectedRevision, bool dryRun = false)
+    {
+        lock (_snapshotLocker)
+        {
+            var liveConfig = Config!;
+            var current = CaptureSnapshot(forSave: !dryRun);
+            var document = JsonNode.Parse(current.Json)!.AsObject();
+            var before = changes.Select(change => ReadAgentPath(document, change.Path)?.DeepClone()).ToArray();
+            if (current.Revision != expectedRevision)
+            {
+                return new AgentSettingsSaveResult("revision_conflict", current.Revision, before, before);
+            }
+
+            var unchanged = true;
+            for (var i = 0; i < changes.Count; i++)
+            {
+                if (!JsonNode.DeepEquals(before[i], changes[i].Value))
+                {
+                    unchanged = false;
+                }
+
+                WriteAgentPath(document, changes[i].Path, changes[i].Value?.DeepClone());
+            }
+
+            var expectedAfter = changes.Select(change => change.Value?.DeepClone()).ToArray();
+            if (unchanged)
+            {
+                if (dryRun)
+                {
+                    return new AgentSettingsSaveResult(null, current.Revision, before, before);
+                }
+
+                var savedCurrent = WriteSnapshot(current, showDialogOnError: false);
+                return new AgentSettingsSaveResult(savedCurrent ? null : "save_failed", current.Revision, before, before);
+            }
+
+            document.Remove(ConfigRevisionPropertyName);
+            var body = document.ToJsonString(JsonOptions);
+            try
+            {
+                var validated = JsonSerializer.Deserialize<AllConfig>(body, JsonOptions)
+                    ?? throw new InvalidOperationException("配置反序列化结果为空。");
+                // 同时验证修改后的配置可以重新序列化，防止坏值导致后续保存失败。
+                _ = SerializeConfig(validated);
+            }
+            catch (Exception e)
+            {
+                return new AgentSettingsSaveResult("invalid_value", current.Revision, before, before, e.Message);
+            }
+
+            if (dryRun)
+            {
+                return new AgentSettingsSaveResult(null, current.Revision, before, expectedAfter);
+            }
+
+            // 先写候选快照，成功后才通过原属性通知界面。失败时保留旧值和已分配的修订号。
+            var revision = checked(current.Revision + 1);
+            document[ConfigRevisionPropertyName] = revision;
+            var staged = new ConfigSnapshot(current.Seq, revision, document.ToJsonString(JsonOptions));
+            var committed = WriteSnapshot(staged, showDialogOnError: false);
+
+            _capturedRevision = revision;
+            liveConfig.ConfigRevision = revision;
+            if (!committed)
+            {
+                return new AgentSettingsSaveResult("save_failed", revision, before, before);
+            }
+
+            _lastCapturedBody = body;
+            foreach (var change in changes)
+            {
+                try
+                {
+                    change.Apply(liveConfig);
+                }
+                catch (Exception e)
+                {
+                    Debug.WriteLine($"AI 设置应用失败：{string.Join('.', change.Path)}：{e.Message}");
+                }
+            }
+
+            // setter 可能连带改动其它字段，所以以重新捕获的内容为准。
+            var post = CaptureSnapshot(forSave: false);
+            var postDocument = JsonNode.Parse(post.Json)!.AsObject();
+            var after = changes.Select(change => ReadAgentPath(postDocument, change.Path)?.DeepClone()).ToArray();
+            return new AgentSettingsSaveResult(null, post.Revision, before, after);
+        }
+    }
+
+    private static JsonNode? ReadAgentPath(JsonObject document, string[] path)
+    {
+        JsonNode? node = document;
+        foreach (var segment in path)
+        {
+            node = (node as JsonObject)?[segment];
+            if (node is null)
+            {
+                return null;
+            }
+        }
+
+        return node;
+    }
+
+    private static void WriteAgentPath(JsonObject document, string[] path, JsonNode? value)
+    {
+        var parent = document;
+        for (var i = 0; i < path.Length - 1; i++)
+        {
+            if (parent[path[i]] is not JsonObject child)
+            {
+                child = new JsonObject();
+                parent[path[i]] = child;
+            }
+
+            parent = child;
+        }
+
+        parent[path[^1]] = value;
     }
 
     private ConfigSnapshot CaptureSnapshot(bool forSave = true)

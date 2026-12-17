@@ -46,6 +46,7 @@
 		<None Remove="Resources\JavaScript\ys-input-inject.js" />
 		<EmbeddedResource Include="Resources\JavaScript\ys-input-inject.js" LogicalName="BetterGenshinImpact.Resources.JavaScript.ys-input-inject.js" />
 		<EmbeddedResource Include="Service\Agent\CharacterCatalog.json" LogicalName="BetterGI.CharacterCatalog.json" />
+    <EmbeddedResource Include="Service\Agent\Settings\settings-catalog.json" LogicalName="BetterGI.SettingsCatalog.json" />
 	</ItemGroup>
 
 	<ItemGroup>

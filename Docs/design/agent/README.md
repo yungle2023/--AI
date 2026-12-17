@@ -170,6 +170,23 @@ Windows 上可在「连接 AI」选择 DeepSeek Harness（DSH），预览或写�
 - 新增的两个「脚本仓库」入口直接复用 BetterGI 分类浏览页。右上角通用入口打开仓库，背包扫描行尝试定位到 JavaScript 脚本里的 BackpackScanner，并提供「打开目录」。已有仓库设置窗口的「打开仓库」也使用相同的浏览启动逻辑。
 - 首次缺少索引时，按当前配置渠道同步。新缓存与仓库 WebView2 配置保存在当前 Windows 用户的本地应用数据目录中，按安装路径隔离，已有安装目录仓库可继续读取。窗口显示初始化或导航失败信息，关闭后释放 WebView2。看板与现有 MCP 工具仍共用同一库存和账号执行服务。
 
+## 设置接管第一批（主配置全量读写与修改记录）
+
+- **覆盖范围**：覆盖主配置 `User/config.json`（`AllConfig` 全部 695 个叶子设置：663 个可写非密钥、20 个密钥、12 个只读）。设置目录在运行时从 `ConfigService.JsonOptions` 的 `JsonTypeInfo` 枚举，并合并离线生成器 `tools/generate-settings-catalog.cs` 产出的嵌入资源 `BetterGI.SettingsCatalog.json`（界面标签、所属页面与源码注释）。
+- **新增 4 项 IPC 操作 / MCP 工具**（总计 35 项 MCP 工具）：
+  - `agent.listSettings` / `list_settings(query?, page?, section?, offset=0, limit=50)`：按关键词（空格分词全命中）、页面或配置节前缀分页检索目录与当前值，同时返回 `notCovered` 明确说明未覆盖项。
+  - `agent.getSettings` / `get_settings(keys)`：批量读取多个键的当前值与最新 `revision`，不存在的键列在 `unknown`。
+  - `agent.setSettings` / `set_settings(changes, expectedRevision, dryRun=false)`：在 UI 线程校验并原子落盘后更新活动配置对象，使界面实时同步；反序列化及重序列化校验失败时整批拒绝不落盘；`dryRun=true` 仅做预演对比。
+  - `agent.listSettingChanges` / `list_setting_changes(limit=20)`：只读查看修改记录（时间倒序，密钥已打码）。撤销操作仅限玩家在软件「管理中心 → AI 修改记录」页面执行。
+- **旧单键工具兼容**：`get_setting` / `set_setting` 已接入同一设置引擎，支持任意主配置键与任意 JSON 值（包括枚举名称或数值、字符串、对象与数组），保持原有响应字段与 `revision_conflict` / `save_failed` 返回语义不变。
+- **安全边界策略**（集中定义于 `AgentSettingsPolicy`）：
+  - `readOnly`：`agentAccessConfig.*`、`configRevision` 及所有无 setter 字段，写入返回 `setting_forbidden`。
+  - `secret`：Token、Secret、Password、ApiKey、SendKey、DeviceKeys、Ciphertext、Cookie、WebhookUrl、WebhookEndpoint 等非布尔/非数字字段（如 `notificationConfig.telegramBotToken`、`otherConfig.miyousheConfig.cookie`、`autoComboBuildConfig.apiKey`）。读取只返回 `{ "isSet": true|false }`，修改记录打码为 `"***"` 且不可撤销。
+  - `highRisk`：`genshinStartConfig`、`hardwareAccelerationConfig`（同时 `restartRequired=true`）、`devConfig`、`childSessionConfig`、`hotKeyConfig`、`keyBindingsConfig`。允许 AI 直接修改，但标记为高风险并记录以供一键撤销。
+- **错误码**：`unknown_setting`、`setting_forbidden`、`invalid_value`、`invalid_revision`、`invalid_argument`、`revision_conflict`、`save_failed`、`agent_write_denied`、`agent_disabled_by_user`、`not_ready`、`install_root_mismatch`、`ui_timeout`。
+- **修改记录与撤销**：每次成功写入或撤销均追加至 `User/ManagementCenter/settings-changes.jsonl`（每行一条 JSON，含 `id`、`time`、`source`=`agent|player_undo`、`revisionBefore`、`revisionAfter`、`undoOf?`、`changes[]`）。读取时跳过损坏行并在管理中心提示。撤销时逐键比对当前值与记录里的 `after`，仅恢复未被后续编辑覆盖的可撤销项，跳过密钥项与已被覆盖项，并追加一条 `player_undo` 记录。
+- **本批未覆盖**（`list_settings.notCovered`）：一条龙多套配置（`User/OneDragon`）、配置组（`User/ScriptGroup`）及组内项目设置、JS 脚本自带设置、战斗策略文件。
+
 ## Windows 启动授权
 
 任何本地固定磁盘上满足父目录安全要求（祖先链无重解析点、所有者受信任、无非管理员删除子目录权限，且不在个人/临时/源码构建目录中）的安装版均可在「连接 AI」提供「开启免 UAC 启动」和「撤销授权」。在安装目录以管理员身份打开软件并确认开启时，软件会主动将安装根目录与受控程序文件（含生成的「BetterGI.Modular（免 UAC 启动）」快捷方式）的 NTFS 所有者归位为 `BUILTIN\Administrators` 并收紧继承写权限，再注册与当前 Windows 用户 SID 及安装路径绑定的按需提权启动任务。软件完全退出后，可用该快捷方式、随包 MCP 的 `start_app`（仅唤醒本体）或 `start_game`（唤醒后启动原神与截图器）直接启动。

@@ -42,18 +42,18 @@ public sealed partial class BridgeMcpTools
     }
 
     [McpServerTool(Name = "get_setting", ReadOnly = true)]
-    [Description("读取 BetterGI 白名单设置的当前值和快照修订号。")]
+    [Description("读取 BetterGI 主配置中单个设置键的当前值和快照修订号（密钥类只返回 {isSet}）。批量查询或搜索请优先使用 list_settings / get_settings。")]
     public Task<string> GetSettingAsync(
-        [Description("设置键，例如 autoPickConfig.enabled 或 autoSkipConfig.enabled。")] string key,
+        [Description("设置键，例如 autoPickConfig.enabled 或 autoPickConfig.pickKey。")] string key,
         CancellationToken cancellationToken)
         => SendSettingAsync(AgentOperations.GetSetting, new { key, installRoot = _pipeClient.InstallRoot }, cancellationToken);
 
     [McpServerTool(Name = "set_setting")]
-    [Description("保存 BetterGI 白名单布尔设置。必须传入 get_setting 返回的 currentRevision。")]
+    [Description("保存 BetterGI 主配置中单个设置键的值（支持任意 JSON 值）。必须传入读取时返回的 currentRevision。批量修改或预演请优先使用 set_settings。")]
     public Task<string> SetSettingAsync(
-        [Description("要修改的白名单设置键。")] string key,
-        [Description("JSON 布尔值。")] JsonElement value,
-        [Description("get_setting 返回的 currentRevision。")] long expectedRevision,
+        [Description("要修改的设置键，可先用 list_settings 搜索。")] string key,
+        [Description("要写入的 JSON 值（布尔、整数、小数、字符串、枚举名/数值、数组或对象）。")] JsonElement value,
+        [Description("get_setting 或 get_settings 返回的修订号。")] long expectedRevision,
         CancellationToken cancellationToken)
         => SendSettingAsync(AgentOperations.SetSetting, new
         {
@@ -65,15 +65,16 @@ public sealed partial class BridgeMcpTools
 
     private async Task<string> SendSettingAsync(string operation, object request, CancellationToken cancellationToken)
     {
-        var result = await _pipeClient.TrySendAsync<AgentSettingValue>(operation, request, cancellationToken)
+        var result = await _pipeClient.TrySendAsync<JObject>(operation, request, cancellationToken)
             .ConfigureAwait(false);
+        var payload = result.Payload;
         return JsonConvert.SerializeObject(new
         {
             result.Success,
-            Key = result.Payload?.Key,
-            Value = result.Payload?.Value,
-            CurrentRevision = result.Payload?.CurrentRevision,
-            Saved = result.Payload?.Saved,
+            Key = payload?["key"],
+            Value = payload?["value"],
+            CurrentRevision = payload?["currentRevision"],
+            Saved = payload?["saved"],
             result.ErrorCode,
             result.ErrorMessage
         }, InstanceJsonSettings.IndentedCamelCase);

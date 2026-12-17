@@ -30,6 +30,7 @@ public sealed class ManagementCenterLauncher(PlanService plans, AgentRunService?
         {
             _session ??= new ManagementCenterViewModel(plans)
             {
+                Config = config,
                 Operations = runs != null && config != null ? new ManagementOperations(plans, runs, config.CaptureFrozenConfig) : null
             };
             var window = new ManagementCenterWindow(_session);
