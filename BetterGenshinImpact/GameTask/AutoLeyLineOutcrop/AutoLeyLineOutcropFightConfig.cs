@@ -40,6 +40,18 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
         [ObservableProperty] private double _blockCheckBeforeBattleSeconds = 0;
         [ObservableProperty] private bool _paimonEndCheckEnabled = false;
         [ObservableProperty] private double _paimonEndCheckDelay = 0.1;
+
+        // 与 ToAutoFightConfig 使用的战斗配置保持相同的互斥规则，
+        // 使界面、预演和落盘结果与实际执行一致。
+        partial void OnRotateFindEnemyEnabledChanged(bool value)
+        {
+            if (value) SkipFightEndCheckWhenEnemyVisible = false;
+        }
+
+        partial void OnSkipFightEndCheckWhenEnemyVisibleChanged(bool value)
+        {
+            if (value) RotateFindEnemyEnabled = false;
+        }
     }
 
     [ObservableProperty] private FightFinishDetectConfig _finishDetectConfig = new();

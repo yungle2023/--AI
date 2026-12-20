@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Agent;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.Service.Interface;
@@ -25,6 +26,7 @@ public partial class AgentConnectPageViewModel : ViewModel
     private readonly ISnackbarService _snackbarService;
 
     public AllConfig Config { get; }
+    public AgentSettingsLogViewModel SettingsLog { get; }
 
     [ObservableProperty] private string _permissionStatus = "";
     [ObservableProperty] private string _startupAuthorizationStatus = "";
@@ -94,14 +96,20 @@ public partial class AgentConnectPageViewModel : ViewModel
         _snackbarService = snackbarService;
         Config = _configService.Get();
         _runs = runs;
+        SettingsLog = new AgentSettingsLogViewModel(
+            () => Path.Combine(Global.StartUpPath, "User"),
+            () => _configService as ConfigService,
+            message => _snackbarService.Show("AI 设置修改记录", message, ControlAppearance.Secondary, null, TimeSpan.FromSeconds(4)));
         _permissionTimer.Tick += (_, _) => RefreshPermissions();
         RefreshMetadata();
+        SettingsLog.Reload();
     }
 
     public override void OnNavigatedTo()
     {
         RefreshMetadata();
         RefreshPermissions();
+        SettingsLog.Reload();
         _permissionTimer.Start();
         _ = RefreshStartupAuthorizationAsync();
     }

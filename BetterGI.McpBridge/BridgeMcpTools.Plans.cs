@@ -22,6 +22,16 @@ public sealed partial class BridgeMcpTools
     public Task<string> InspectTaskAsync(string? groupName = null, CancellationToken ct = default) =>
         SendPlanAsync(AgentOperations.InspectTask, new { groupName }, ct);
 
+    [McpServerTool(Name = "inspect_one_dragon", ReadOnly = true)]
+    [Description("只读查看一条龙。无参数列出本机配置，单传 templateName 预览已保存模板，传 uid 查看账号计划的生效安排。模板与账号二选一，只有账号模式可传 day 和 usePlanDay。不保存、不导入、不启动任务。")]
+    public Task<string> InspectOneDragonAsync(
+        [Description("一条龙配置名，来自本工具无参数返回的目录。")] string? templateName = null,
+        [Description("账号 UID 字符串。")] string? uid = null,
+        [Description("要查看的计划日期，格式 yyyy-MM-dd，默认当前游戏日。")] string? day = null,
+        [Description("仅限账号模式。默认按当前游戏日核对排期，传 true 时按计划日核对。")] bool? usePlanDay = null,
+        CancellationToken ct = default) =>
+        SendPlanAsync(AgentOperations.InspectOneDragon, new { templateName, uid, day, usePlanDay }, ct);
+
     [McpServerTool(Name = "list_local_assets", ReadOnly = true)]
     [Description("分页查询本机 BetterGI 已安装的路线（route）、JS 脚本（js）或战斗策略（strategy），返回可用于组装配置组的 assetRef。")]
     public Task<string> ListLocalAssetsAsync(string kind, string? query = null, int offset = 0, int limit = 50,

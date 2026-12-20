@@ -106,6 +106,13 @@ public sealed partial class PlanService
                 if (error is not null) Error("invalid_fight_strategy", error, field);
             }
 
+            // 与 ResinUseRecord.BuildFromDomainParam 的两个重载一致，任务构造时就会检查，早于培养指南识别。
+            void ResinCounts(bool specified, string field, params int[] counts)
+            {
+                if (specified && !counts.Any(count => count > 0))
+                    Error("invalid_resin_counts", "已指定树脂次数，请至少为一种树脂设置正数。", field);
+            }
+
             void Domain(string name, string field)
             {
                 if (string.IsNullOrWhiteSpace(name))
@@ -135,6 +142,9 @@ public sealed partial class PlanService
                 case "auto_domain" when flow is not null:
                     var schedule = flow.GetDomainSchedule(gameDay.DayOfWeek);
                     var domainConfig = settings?.AutoDomainConfig ?? config.AutoDomainConfig;
+                    ResinCounts(domainConfig.SpecifyResinUse, settings is null ? "autoDomainConfig.specifyResinUse" : "specifyResinUse",
+                        domainConfig.OriginalResinUseCount, domainConfig.OriginalResin20UseCount, domainConfig.OriginalResin40UseCount,
+                        domainConfig.CondensedResinUseCount, domainConfig.TransientResinUseCount, domainConfig.FragileResinUseCount);
                     if (schedule.Domain == AutoDomainTask.TrainingGuideOption)
                     {
                         if (domainConfig.TrainingGuideCalculateRunsEnabled &&
@@ -194,8 +204,10 @@ public sealed partial class PlanService
                         Error("invalid_pot_teleport", "请选择尘歌壶传送方式。", "sereniteaPotTpType");
                     break;
                 case "auto_stygian_onslaught":
-                    var name = config.AutoStygianOnslaughtConfig.StrategyName;
-                    Strategy(AgentRunService.EffectivePlanStrategyName(name), "autoStygianOnslaughtConfig.strategyName");
+                    var stygian = config.AutoStygianOnslaughtConfig;
+                    ResinCounts(stygian.SpecifyResinUse, "autoStygianOnslaughtConfig.specifyResinUse",
+                        stygian.OriginalResinUseCount, stygian.CondensedResinUseCount, stygian.TransientResinUseCount, stygian.FragileResinUseCount);
+                    Strategy(AgentRunService.EffectivePlanStrategyName(stygian.StrategyName), "autoStygianOnslaughtConfig.strategyName");
                     break;
             }
         }

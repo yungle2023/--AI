@@ -108,9 +108,11 @@ try {
         throw "预期 installed_not_running，实际为 $($installedOffline.instance.state)"
     }
 
-    foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting', 'start_app', 'start_game', 'submit_run', 'get_run', 'stop_run',
+    foreach ($requiredTool in 'get_instance', 'list_capabilities', 'get_setting', 'set_setting',
+        'list_settings', 'get_settings', 'set_settings', 'list_setting_changes',
+        'start_app', 'start_game', 'submit_run', 'get_run', 'stop_run',
         'list_plan_templates', 'get_plan', 'import_plan', 'save_plan', 'preflight_plan', 'submit_plan', 'list_runs',
-        'verify_account', 'switch_account', 'submit_plan_batch', 'list_local_assets', 'create_script_group', 'inspect_task', 'read_guide',
+        'verify_account', 'switch_account', 'submit_plan_batch', 'list_local_assets', 'create_script_group', 'inspect_task', 'inspect_one_dragon', 'read_guide',
         'scan_inventory', 'ingest_inventory_snapshot', 'get_inventory_snapshot', 'get_goals', 'save_goals') {
         if ($installedOffline.tools -notcontains $requiredTool) {
             throw "随包桥接缺少预期 MCP 工具：$requiredTool"

@@ -171,6 +171,36 @@ internal sealed partial class AgentRequestHandler
 
                 switch (operation)
                 {
+                    case AgentOperations.InspectOneDragon:
+                    {
+                        var template = ReadString("templateName", "invalid_asset_ref");
+                        var accountUid = ReadString("uid", "invalid_uid");
+                        var planDay = ReadString("day", "invalid_day");
+                        var byPlanDay = ReadFlag("usePlanDay");
+                        if (template is not null && accountUid is not null)
+                            throw new PlanException("invalid_argument", "templateName 与 uid 不能同时指定。");
+                        if (accountUid is null && (planDay is not null || data["usePlanDay"] is { Type: not JTokenType.Null }))
+                            throw new PlanException("invalid_argument", "day 和 usePlanDay 只用于查看指定 UID 的计划。");
+                        if (template is not null && string.IsNullOrWhiteSpace(template))
+                            throw new PlanException("invalid_asset_ref", "templateName 不能为空。");
+                        if (accountUid is not null)
+                        {
+                            PlanService.Uid(accountUid);
+                            if (planDay is not null) _plans.Day(planDay);
+                        }
+                        if (_configService is null) throw new PlanException("not_ready", "BetterGI 配置服务尚未就绪。");
+                        var (previewConfig, previewRevision) = _configService.CaptureFrozenConfig();
+                        var preview = accountUid is not null
+                            ? _plans.PreviewEffectivePlan(accountUid, planDay, previewConfig, byPlanDay)
+                            : _plans.PreviewOneDragon(template, previewConfig,
+                                DateOnly.ParseExact(_plans.Day(null), "yyyy-MM-dd", CultureInfo.InvariantCulture));
+                        return InstanceIpcEnvelope.Response(request, new
+                        {
+                            mode = accountUid is not null ? "plan" : template is not null ? "template" : "catalog",
+                            configRevision = previewRevision,
+                            preview
+                        });
+                    }
                     case AgentOperations.InspectTask:
                         if (_configService is null) throw new PlanException("not_ready", "BetterGI 配置服务尚未就绪。");
                         var (snapshot, revisionAtInspection) = _configService.CaptureFrozenConfig();
@@ -319,7 +349,8 @@ internal sealed partial class AgentRequestHandler
             catch (PlanException ex) { return InstanceIpcEnvelope.Failure(request, ex.Code, ex.Message, WireErrorDetails(ex.Details)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
             {
-                return InstanceIpcEnvelope.Failure(request, "plan_storage_error", ex.Message);
+                var message = operation == AgentOperations.InspectOneDragon ? "无法读取一条龙配置或账号计划。" : ex.Message;
+                return InstanceIpcEnvelope.Failure(request, "plan_storage_error", message);
             }
         }
         return await RunOnUiDispatcherAsync(request, Access, "BetterGI 界面未及时处理计划请求。", ct).ConfigureAwait(false);

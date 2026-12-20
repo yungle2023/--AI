@@ -12,6 +12,10 @@ public static class AgentOperations
     public const string Capabilities = "agent.capabilities";
     public const string GetSetting = "agent.getSetting";
     public const string SetSetting = "agent.setSetting";
+    public const string ListSettings = "agent.listSettings";
+    public const string GetSettings = "agent.getSettings";
+    public const string SetSettings = "agent.setSettings";
+    public const string ListSettingChanges = "agent.listSettingChanges";
     public const string SubmitRun = "agent.submitRun";
     public const string GetRun = "agent.getRun";
     public const string StopRun = "agent.stopRun";
@@ -19,6 +23,7 @@ public static class AgentOperations
     public const string ListPlanTemplates = "agent.listPlanTemplates";
     public const string ListLocalAssets = "agent.listLocalAssets";
     public const string InspectTask = "agent.inspectTask";
+    public const string InspectOneDragon = "agent.inspectOneDragon";
     public const string CreateScriptGroup = "agent.createScriptGroup";
     public const string GetPlan = "agent.getPlan";
     public const string ImportPlan = "agent.importPlan";
@@ -41,12 +46,17 @@ public static class AgentOperations
         Capabilities,
         GetSetting,
         SetSetting,
+        ListSettings,
+        GetSettings,
+        SetSettings,
+        ListSettingChanges,
         SubmitRun,
         GetRun,
         StopRun,
         ListPlanTemplates,
         ListLocalAssets,
         InspectTask,
+        InspectOneDragon,
         CreateScriptGroup,
         GetPlan,
         ImportPlan,

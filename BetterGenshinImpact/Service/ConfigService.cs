@@ -4,7 +4,10 @@ using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Windows;
 using OpenCvSharp;
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
@@ -516,6 +519,144 @@ public class ConfigService : IConfigService
             apply(liveConfig, value);
             return (value, revision, null);
         }
+    }
+
+    internal (JsonObject Document, long Revision) ReadAgentDocument()
+    {
+        var snapshot = CaptureSnapshot(forSave: false);
+        return (JsonNode.Parse(snapshot.Json)!.AsObject(), snapshot.Revision);
+    }
+
+    /// <summary>
+    /// 批量保存 AI 提交的设置。须由 UI 线程调用。先校验并落盘，成功后才改活动对象，使界面同步。
+    /// <paramref name="dryRun"/> 为真时只校验，不落盘也不改活动对象。
+    /// </summary>
+    internal AgentSettingsSaveResult SaveAgentSettings(
+        IReadOnlyList<AgentSettingChange> changes, long expectedRevision, bool dryRun, bool isUndo)
+    {
+        lock (_snapshotLocker)
+        {
+            var liveConfig = Config!;
+            var current = CaptureSnapshot(forSave: false);
+            if (current.Revision != expectedRevision)
+                return new("revision_conflict", current.Revision, []);
+
+            var before = JsonNode.Parse(current.Json)!.AsObject();
+            var requested = changes.Select(change => change.Leaf).ToHashSet();
+            // 保留请求顺序，兼容旧单键入口。额外变化按目录顺序追加，修订号单独返回。
+            List<AgentSettingDiff> Compare(JsonObject after)
+            {
+                var diffs = new List<AgentSettingDiff>();
+                // 纯计算属性（如传送点 TranX）没有独立写入入口，由对应坐标数组派生。
+                // 有 setter 的受保护字段仍要参加对比，防止联动绕过只读策略。
+                var linked = AgentSettingsCatalog.Instance.Leaves.Where(leaf => !requested.Contains(leaf)
+                    && leaf.Key != ConfigRevisionPropertyName && leaf.Steps[^1].Set != null);
+                foreach (var leaf in changes.Select(c => c.Leaf).Concat(linked))
+                {
+                    var oldValue = ReadAgentPath(before, leaf.JsonPath);
+                    var newValue = ReadAgentPath(after, leaf.JsonPath);
+                    var indirect = !requested.Contains(leaf);
+                    if (!indirect || !JsonNode.DeepEquals(oldValue, newValue))
+                        diffs.Add(new(leaf, oldValue, newValue, indirect));
+                }
+                return diffs;
+            }
+
+            JsonObject candidate;
+            try
+            {
+                // 使用没有 InitEvent 的独立副本。先按实际提交顺序调用 setter，再取最终值，
+                // 避免先改 JSON 再反序列化时由属性声明顺序决定互斥开关的结果。
+                var preview = JsonSerializer.Deserialize<AllConfig>(current.Json, JsonOptions)!;
+                foreach (var change in changes)
+                    change.Apply(preview);
+                candidate = SerializeConfig(preview);
+                var reload = candidate.Deserialize<AllConfig>(JsonOptions)!;
+                if (!JsonNode.DeepEquals(candidate, SerializeConfig(reload)))
+                    return new("invalid_value", current.Revision, [], "设置重新加载后会变化，已取消写入。");
+            }
+            catch (Exception)
+            {
+                // 异常可能携带密钥明文，不传给调用方。
+                return new("invalid_value", current.Revision, [], "配置无法应用或重新加载。");
+            }
+
+            var diffs = Compare(candidate);
+            for (var i = 0; i < changes.Count; i++)
+            {
+                if (!JsonNode.DeepEquals(changes[i].Value, diffs[i].After))
+                    return new("invalid_value", current.Revision, [],
+                        $"设置 {changes[i].Leaf.Key} 会被重置，请检查取值范围或互斥项。");
+            }
+
+            foreach (var diff in diffs.Where(d => d.Indirect))
+            {
+                if (!diff.Leaf.CanWrite || isUndo)
+                    return new("invalid_value", current.Revision, [],
+                        $"操作会联动修改未获准变更的设置 {diff.Leaf.Key}，已取消写入。");
+            }
+
+            if (dryRun)
+                return new(null, current.Revision, diffs);
+
+            var seq = Interlocked.Increment(ref _changeSeq);
+            if (JsonNode.DeepEquals(before, candidate))
+            {
+                var saved = WriteSnapshot(current with { Seq = seq }, showDialogOnError: false);
+                return new(saved ? null : "save_failed", current.Revision, diffs);
+            }
+
+            var revision = checked(current.Revision + 1);
+            candidate.Remove(ConfigRevisionPropertyName);
+            var body = candidate.ToJsonString(JsonOptions);
+            candidate[ConfigRevisionPropertyName] = revision;
+            var staged = new ConfigSnapshot(seq, revision, candidate.ToJsonString(JsonOptions));
+            var committed = WriteSnapshot(staged, showDialogOnError: false);
+            // 沿用配置服务的修订号约定。写盘失败时不复用已分配的号码，设置正文保持原样。
+            _capturedRevision = revision;
+            liveConfig.ConfigRevision = revision;
+            if (!committed)
+                return new("save_failed", revision, []);
+
+            _lastCapturedBody = body;
+            foreach (var change in changes)
+            {
+                try
+                {
+                    change.Apply(liveConfig);
+                }
+                catch (Exception e)
+                {
+                    Debug.WriteLine($"AI 设置应用失败：{change.Leaf.Key}：{e.GetType().Name}");
+                }
+            }
+
+            // 活动对象的界面回调不在离线副本中，不能把预演结果当成实际回读。
+            var post = CaptureSnapshot(forSave: false);
+            if (post.Revision == revision)
+                return new(null, revision, diffs);
+
+            var actual = JsonNode.Parse(post.Json)!.AsObject();
+            var synced = WriteSnapshot(post with { Seq = Interlocked.Increment(ref _changeSeq) }, showDialogOnError: false);
+            return new("apply_failed", post.Revision, Compare(actual), synced
+                ? "活动设置与预演不一致，已按实际值同步。请重新读取设置。"
+                : "活动设置与预演不一致，且同步写盘失败。请在软件中检查并保存。");
+        }
+    }
+
+    private static JsonNode? ReadAgentPath(JsonObject document, string[] path)
+    {
+        JsonNode? node = document;
+        foreach (var segment in path)
+        {
+            node = (node as JsonObject)?[segment];
+            if (node is null)
+            {
+                return null;
+            }
+        }
+
+        return node;
     }
 
     private ConfigSnapshot CaptureSnapshot(bool forSave = true)
